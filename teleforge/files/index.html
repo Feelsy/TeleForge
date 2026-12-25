@@ -1,0 +1,1866 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="TeleForge is a curated store for Telegram bots, mini apps, and extensions. Find trusted tools, add them in one tap, and do more in every chat.">
+  <meta name="theme-color" content="#f6f8fb">
+  <meta name="color-scheme" content="light dark">
+  <link rel="canonical" href="https://teleforge.com/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="TeleForge">
+  <meta property="og:url" content="https://teleforge.com/">
+  <meta property="og:title" content="TeleForge — Extensions that make Telegram do more">
+  <meta property="og:description" content="Browse trusted Telegram bots, mini apps, and extensions. Add them in one tap and do more in every chat.">
+  <meta property="og:image" content="https://teleforge.com/preview-hero.png?v=6">
+  <meta property="og:image:width" content="1440">
+  <meta property="og:image:height" content="1000">
+  <meta property="og:image:alt" content="TeleForge home page: do more in every chat.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="TeleForge — Extensions that make Telegram do more">
+  <meta name="twitter:description" content="Browse trusted Telegram bots, mini apps, and extensions. Add them in one tap and do more in every chat.">
+  <meta name="twitter:image" content="https://teleforge.com/preview-hero.png?v=6">
+  <meta name="twitter:image:alt" content="TeleForge home page: do more in every chat.">
+  <link rel="manifest" href="site.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link id="fontStylesheet" rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600;700;800&display=swap">
+  <script>
+    (function () {
+      var fontLink = document.getElementById("fontStylesheet");
+      if (fontLink) {
+        var useFonts = function () {
+          fontLink.removeEventListener("load", useFonts);
+          fontLink.rel = "stylesheet";
+        };
+        fontLink.addEventListener("load", useFonts);
+      }
+      try {
+        var saved = localStorage.getItem("telestore:theme:v1");
+        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) {
+          document.documentElement.dataset.theme = "dark";
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", "#07121e");
+        }
+      } catch (error) {}
+    })();
+  </script>
+  <title>TeleForge — Extensions that make Telegram do more</title>
+  <link rel="icon" href="favicon.svg?v=5" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=4">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
+  <link rel="stylesheet" href="styles.css?v=95">
+  <script defer src="app.js?v=16"></script>
+  <script defer src="features.js?v=107"></script>
+</head>
+<body id="top">
+
+  <noscript>
+    <div class="noscript-note">TeleForge needs JavaScript to browse extensions, save them, and send submissions. Turn on JavaScript, then reload this page.</div>
+  </noscript>
+
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <!-- Icon sprite -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true">
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.3-3.3"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.2 4.2L19 7"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="m12 2.6 2.9 5.9 6.5.95-4.7 4.6 1.1 6.5L12 17.5l-5.8 3.05 1.1-6.5-4.7-4.6 6.5-.95L12 2.6Z"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M3.3 11.1 20.5 3.4c.9-.4 1.8.5 1.4 1.4l-7.7 17.2c-.4.9-1.7.8-2-.15l-2.1-6.5a1 1 0 0 0-.65-.65l-6.5-2.1c-.95-.3-1.05-1.6-.15-2Z"/><path fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" d="m9.8 14.2 11-10.4"/></symbol>
+    <symbol id="i-forge" viewBox="0 0 64 64"><g transform="translate(8 8) scale(2)" fill="currentColor" stroke="none"><path transform="rotate(-22 12 15.5)" d="M5 1H19V4.7H13.7V15.5H10.3V4.7H5Z"/><path d="M2.2 15.7 4.5 14.8H21V16.6H14.4L15.2 18.8H19.6V22H4.4V18.8H8.8L9.6 16.6H3.8Z"/></g><g fill="#ffc46e" stroke="none"><circle cx="15" cy="30" r="2.6"/><circle cx="10" cy="24" r="2"/><circle cx="20" cy="25" r="1.6"/></g></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M11 2.8 12.9 8l5.2 1.9-5.2 1.9L11 17l-1.9-5.2L3.9 9.9 9.1 8 11 2.8Z"/><path fill="currentColor" stroke="none" d="m18.4 14.5.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3Z"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10h18"/></symbol>
+    <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6.5A2.5 2.5 0 0 1 4 17.5v-10Z"/><path d="M4 8h13"/><circle cx="16.5" cy="13.5" r="1.2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="m4 20 4.5-1L19.3 8.2a2.1 2.1 0 0 0-3-3L5.5 16 4 20Z"/><path d="m14.8 6.7 3 3"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="m3.5 7 1.7 1.7 3.3-3.3M11 7h9M3.5 13l1.7 1.7 3.3-3.3M11 13h9M3.5 19l1.7 1.7 3.3-3.3M11 19h9"/></symbol>
+    <symbol id="i-headphones" viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4.5" height="7" rx="2"/><rect x="16.5" y="13" width="4.5" height="7" rx="2"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.7 2.6 4 5.6 4 9s-1.3 6.4-4 9c-2.7-2.6-4-5.6-4-9s1.3-6.4 4-9Z"/></symbol>
+    <symbol id="i-plane" viewBox="0 0 24 24"><path d="M21.5 3.5 2.8 10.7c-.9.3-.9 1.5 0 1.8l6.8 2.3 2.4 6.7c.3.9 1.5.9 1.8 0l7.7-18.9c.3-.8-.5-1.5-1.3-1.1Z"/><path d="m9.6 14.8 11-10.6"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5M12.5 17H19"/></symbol>
+    <symbol id="i-loop" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-4.5L4 9M4 5v4h4M4 13a8 8 0 0 0 14 4.5l2-2.5M20 19v-4h-4"/></symbol>
+    <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M20 4C11 4 5 8.5 5 15c0 2.6 1.9 4.5 4.4 4.5C16 19.5 20 13 20 4Z"/><path d="M4 20c3-5 7-8.5 12-11"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 6-2.5 6-2.5 7.5h17C20.5 15 18 15 18 9ZM10 20h4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5.5c0 4.4 2.8 7.8 7 9.5 4.2-1.7 7-5.1 7-9.5V6l-7-3Z"/><path d="m9 12 2.1 2.1L15.2 10"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2.5 5 13.5h5.5L10 21.5l8-11h-5.5L13 2.5Z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M8 16v-5M12.5 16V7M17 16v-8"/></symbol>
+    <symbol id="i-coins" viewBox="0 0 24 24"><ellipse cx="12" cy="6.5" rx="7.5" ry="3"/><path d="M4.5 6.5v5c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-5M4.5 11.5v5c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-5"/></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.2 14.2A8.5 8.5 0 0 1 9.8 3.8 8.5 8.5 0 1 0 20.2 14.2Z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 1.8"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.3-3.6 4.2-5.5 7.5-5.5s6.2 1.9 7.5 5.5"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2.5"/><path d="M8 20.5h8M12 16.5v4"/></symbol>
+    <symbol id="i-smartphone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="3"/><path d="M11 18.5h2"/></symbol>
+  </svg>
+
+  <!-- Announcement -->
+  <div class="announce">
+    <div class="container announce-inner">
+      <p><span class="announce-dot" aria-hidden="true"></span><strong>Fresh this week:</strong> 36 new bots and mini apps just landed.</p>
+      <a href="#browse" data-tab-link="new">See what’s new <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+      <button class="announce-status" id="statusBtn" type="button" data-open-status data-tone="muted" aria-haspopup="dialog" aria-controls="statusDialog" aria-label="Service status: checking. Open details." title="Checking service status">
+        <span class="announce-status-dot" aria-hidden="true"></span>
+        <span class="announce-status-label" data-status-label>Checking status</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Header -->
+  <header class="site-header" id="siteHeader">
+    <div class="container header-inner">
+      <a href="#top" class="logo" aria-label="TeleForge home">
+        <span class="logo-mark" aria-hidden="true"><svg class="icon"><use href="#i-forge"></use></svg></span>
+        <span class="logo-word">tele<span>forge</span></span>
+      </a>
+
+      <nav class="primary-nav" aria-label="Primary">
+        <a href="#browse">Discover</a>
+        <a href="#presets">Presets</a>
+        <a href="#categories" data-cat-link="all">Categories</a>
+        <a href="#builders">For builders</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="notify-btn" id="notifyBtn" type="button" data-open-notifications aria-haspopup="dialog" aria-controls="notificationsDialog" aria-label="Notifications" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-bell"></use></svg>
+          <span class="notify-badge" id="notifyBadge" hidden>0</span>
+        </button>
+        <button class="account-btn" id="accountBtn" type="button" data-open-account aria-haspopup="dialog" aria-controls="accountDialog" aria-label="Sign in to TeleForge">
+          <span class="account-avatar" id="accountAvatar" aria-hidden="true"><svg class="icon"><use href="#i-user"></use></svg></span>
+          <span class="account-label" id="accountLabel">Sign in</span>
+        </button>
+        <button class="library-btn" id="libraryBtn" type="button" data-open-library aria-haspopup="dialog" aria-controls="libraryDialog" aria-label="My extensions, 0 added">
+          <svg class="icon" aria-hidden="true"><use href="#i-grid"></use></svg>
+          <span class="library-label">My extensions</span>
+          <span class="library-count" id="libraryCount" aria-hidden="true">0</span>
+        </button>
+        <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to dark theme" aria-pressed="false" title="Switch to dark theme">
+          <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"></use></svg>
+          <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"></use></svg>
+        </button>
+        <button class="btn btn--primary header-cta" type="button" data-open-builder>
+          Submit extension
+          <span class="btn-icon" aria-hidden="true"><svg class="icon"><use href="#i-arrow-up-right"></use></svg></span>
+        </button>
+        <button class="menu-toggle" id="menuToggle" type="button" aria-expanded="false" aria-controls="mobileNav" aria-label="Open menu">
+          <svg class="icon menu-icon-open" aria-hidden="true"><use href="#i-menu"></use></svg>
+          <svg class="icon menu-icon-close" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Site-wide outage banner: filled in by renderOutageBanner in features.js -->
+    <section class="outage-banner" id="outageBanner" role="status" aria-live="polite" aria-label="Service alert" data-tone="bad" hidden>
+      <div class="container outage-banner-inner">
+        <span class="outage-banner-icon" aria-hidden="true"><svg class="icon"><use id="outageBannerIcon" href="#i-bell"></use></svg></span>
+        <p class="outage-banner-copy"><strong id="outageBannerTitle"></strong><span id="outageBannerText"></span></p>
+        <button class="outage-banner-btn" type="button" data-open-status>View status</button>
+      </div>
+    </section>
+
+    <nav class="mobile-nav" id="mobileNav" aria-label="Mobile" hidden>
+      <a href="#browse">Discover</a>
+      <a href="#presets">Presets</a>
+      <a href="#categories">Categories</a>
+      <a href="#builders">For builders</a>
+      <button class="mobile-link" id="mobileAccountBtn" type="button" data-open-account>
+        <svg class="icon" aria-hidden="true"><use href="#i-user"></use></svg><span id="mobileAccountLabel">Sign in or create account</span>
+      </button>
+      <button class="mobile-link" id="mobileNotifyBtn" type="button" data-open-notifications hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-bell"></use></svg><span id="mobileNotifyLabel">Notifications</span>
+      </button>
+      <button class="mobile-link" id="mobileAdminPanelBtn" type="button" data-open-admin-panel hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg><span>Admin panel</span>
+      </button>
+      <button class="mobile-link" id="mobileAdminBtn" type="button" data-open-admin hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-list"></use></svg><span>Review queue</span>
+      </button>
+      <button class="mobile-link" id="mobileAiReviewsBtn" type="button" data-open-ai-reviews hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg><span>AI reviews</span>
+      </button>
+      <button class="mobile-link" type="button" data-open-backup>
+        <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg><span>Backup &amp; sync</span>
+      </button>
+      <button class="mobile-link" type="button" data-open-troubleshoot>
+        <svg class="icon" aria-hidden="true"><use href="#i-bell"></use></svg><span>Troubleshooting &amp; FAQ</span>
+      </button>
+      <button class="mobile-link" type="button" data-open-footprint>
+        <svg class="icon" aria-hidden="true"><use href="#i-chart"></use></svg><span>Performance &amp; footprint</span>
+      </button>
+      <button class="mobile-link" type="button" data-open-status>
+        <svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg><span>Service status</span>
+      </button>
+      <button class="mobile-link" type="button" data-open-setup>
+        <svg class="icon" aria-hidden="true"><use href="#i-bolt"></use></svg><span>Bot setup wizard</span>
+      </button>
+      <button class="mobile-link" type="button" data-open-builder-test>
+        <svg class="icon" aria-hidden="true"><use href="#i-smartphone"></use></svg><span>Test in Telegram</span>
+      </button>
+      <button class="btn btn--primary" type="button" data-open-builder>
+        Submit extension
+        <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg>
+      </button>
+    </nav>
+  </header>
+
+  <main id="main">
+    <div id="homeView">
+
+    <!-- Hero -->
+    <section class="hero" aria-labelledby="heroTitle">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-badge">
+            <span class="badge-dot" aria-hidden="true"></span>
+            Bots, mini apps, and tools. One home.
+          </div>
+
+          <h1 id="heroTitle">
+            Do more in
+            <span class="hero-em">every chat.<svg class="scribble" viewBox="0 0 300 20" preserveAspectRatio="none" aria-hidden="true"><path d="M4 14C70 4 160 4 296 10"/></svg></span>
+          </h1>
+
+          <p class="hero-lead">Find trusted bots, mini apps, and tools that plug straight into Telegram. Browse, add in one tap, and get back to the conversation.</p>
+
+          <div class="hero-search-wrap" id="heroSearchWrap">
+            <form class="hero-search" id="heroSearch" role="search" autocomplete="off">
+              <label class="sr-only" for="searchInput">Search extensions</label>
+              <svg class="icon search-icon" aria-hidden="true"><use href="#i-search"></use></svg>
+              <input id="searchInput" name="q" type="search" placeholder="Search extensions" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="searchSuggest" aria-haspopup="listbox">
+              <button class="search-clear" id="searchClear" type="button" aria-label="Clear search" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+              </button>
+              <kbd class="search-kbd" id="searchKbd" aria-hidden="true">/</kbd>
+              <button class="search-submit" type="submit" aria-label="Search extensions">
+                <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+              </button>
+            </form>
+            <div class="search-suggest" id="searchSuggest" role="listbox" aria-label="Search suggestions" hidden></div>
+          </div>
+
+          <div class="trending" aria-label="Trending searches">
+            <span class="trending-label">Trending</span>
+            <button type="button" class="trend-chip" data-trend="AI assistant">AI assistant</button>
+            <button type="button" class="trend-chip" data-trend="scheduling">Scheduling</button>
+            <button type="button" class="trend-chip" data-trend="payments">Payments</button>
+            <button type="button" class="trend-chip" data-trend="translation">Translation</button>
+          </div>
+
+          <div class="proof">
+            <div class="avatars" aria-hidden="true">
+              <span class="avatar a1">M</span>
+              <span class="avatar a2">A</span>
+              <span class="avatar a3">S</span>
+              <span class="avatar a4">T</span>
+            </div>
+            <div class="proof-copy">
+              <div class="proof-stars"><span aria-hidden="true">★★★★★</span> <strong>4.9</strong></div>
+              <p>Sample rating · built-in listings and reviews are examples</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Decorative chat preview -->
+        <div class="hero-visual" aria-hidden="true">
+          <div class="hero-stage">
+            <div class="chat-card">
+              <div class="chat-head">
+                <div class="chat-avatar"><svg class="icon"><use href="#i-sparkles"></use></svg></div>
+                <div class="chat-who">
+                  <strong>Polaris AI</strong>
+                  <span><i></i> bot · online</span>
+                </div>
+                <span class="chat-dots"><i></i><i></i><i></i></span>
+              </div>
+
+              <div class="chat-body">
+                <div class="chat-day">Today · 13:42</div>
+                <div class="bubble bubble--user">Summarize this thread before my 2pm.</div>
+                <div class="bubble bubble--bot">
+                  <div class="bot-name"><svg class="icon"><use href="#i-sparkles"></use></svg> Polaris AI</div>
+                  <p>Here’s the short version:</p>
+                  <div class="summary-item"><span>1</span><p>Design is approved</p></div>
+                  <div class="summary-item"><span>2</span><p>Launch moves to Friday</p></div>
+                  <div class="summary-item"><span>3</span><p>You own the announcement</p></div>
+                </div>
+                <div class="chat-typing">
+                  <span class="typing-dots"><i></i><i></i><i></i></span>
+                  Polaris is typing…
+                </div>
+              </div>
+
+              <div class="chat-compose">
+                <span>Ask Polaris anything…</span>
+                <span class="compose-send"><svg class="icon"><use href="#i-send"></use></svg></span>
+              </div>
+            </div>
+
+            <div class="float-card float-card--added">
+              <span class="float-check"><svg class="icon"><use href="#i-check"></use></svg></span>
+              <div class="float-copy">
+                <strong>Added to chat</strong>
+                <span>Polaris AI is ready</span>
+              </div>
+            </div>
+
+            <div class="float-card float-card--stat">
+              <span class="stat-icon"><svg class="icon"><use href="#i-grid"></use></svg></span>
+              <div class="float-copy">
+                <strong>1 tap</strong>
+                <span>to add a tool</span>
+              </div>
+            </div>
+
+            <div class="float-card float-card--review">
+              <div class="review-top">
+                <span class="review-stars">★★★★★</span>
+                <strong>4.9</strong>
+              </div>
+              <p>“It runs my whole week.”</p>
+              <div class="review-by">
+                <span class="review-avatar">M</span>
+                <span>Maya · product lead</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Trust bar -->
+    <section class="trust" aria-label="Why shop on TeleForge">
+      <div class="container">
+        <div class="trust-bar">
+          <div class="trust-item">
+            <span class="trust-icon"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
+            <div><strong>Hand-reviewed</strong><span>Every listing is checked by a person.</span></div>
+          </div>
+          <div class="trust-item">
+            <span class="trust-icon"><svg class="icon" aria-hidden="true"><use href="#i-bolt"></use></svg></span>
+            <div><strong>One-tap add</strong><span>Connect a tool without leaving the chat.</span></div>
+          </div>
+          <div class="trust-item">
+            <span class="trust-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg></span>
+            <div><strong>Private by default</strong><span>You decide what each extension can access.</span></div>
+          </div>
+          <div class="trust-item">
+            <span class="trust-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg></span>
+            <div><strong>Free to browse</strong><span>No account needed to explore the store.</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Browse -->
+    <section class="browse" id="browse" aria-labelledby="browseTitle">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Browse the store</span>
+            <h2 id="browseTitle">Find your next <em>shortcut.</em></h2>
+          </div>
+          <div class="tabs" role="group" aria-label="Sort extensions">
+            <button class="tab is-active" type="button" data-tab="trending" aria-pressed="true">Trending</button>
+            <button class="tab" type="button" data-tab="top" aria-pressed="false">Top rated</button>
+            <button class="tab" type="button" data-tab="new" aria-pressed="false">New</button>
+          </div>
+        </div>
+
+        <div class="live-strip" id="liveStrip" aria-label="Recent store activity, sample feed">
+          <span class="live-badge"><span class="live-dot" aria-hidden="true"></span>Live</span>
+          <p class="live-event" id="liveEvent"></p>
+          <span class="live-tag" id="liveTag">Sample feed</span>
+        </div>
+
+        <div class="filter-row" id="categories">
+          <div class="chips" id="categoryChips" role="group" aria-label="Filter by category"></div>
+          <div class="filter-meta">
+            <span id="resultCount" aria-live="polite">12 extensions</span>
+            <button id="clearFilters" type="button" hidden>Reset</button>
+          </div>
+        </div>
+
+        <div class="error-state" id="homeError" role="alert" hidden>
+          <span class="error-state-icon" aria-hidden="true"><svg class="icon"><use href="#i-bell"></use></svg></span>
+          <h3 id="homeErrorTitle">Could not load the store</h3>
+          <p id="homeErrorCopy">Check your connection, then try again.</p>
+          <button class="btn btn--primary" type="button" data-retry-home><svg class="icon" aria-hidden="true"><use href="#i-loop"></use></svg><span>Try again</span></button>
+        </div>
+
+        <div class="ext-grid" id="extGrid" aria-busy="true">
+          <article class="ext-card ext-card--skeleton" aria-hidden="true">
+            <div class="ext-top"><span class="skeleton skeleton-tile"></span><span class="skeleton skeleton-pill"></span></div>
+            <span class="skeleton skeleton-title"></span>
+            <span class="skeleton skeleton-text"></span>
+            <span class="skeleton skeleton-text skeleton-text--short"></span>
+            <div class="ext-foot ext-foot--skeleton"><span class="skeleton skeleton-stat"></span><span class="skeleton skeleton-btn"></span></div>
+          </article>
+          <article class="ext-card ext-card--skeleton" aria-hidden="true">
+            <div class="ext-top"><span class="skeleton skeleton-tile"></span><span class="skeleton skeleton-pill"></span></div>
+            <span class="skeleton skeleton-title"></span>
+            <span class="skeleton skeleton-text"></span>
+            <span class="skeleton skeleton-text skeleton-text--short"></span>
+            <div class="ext-foot ext-foot--skeleton"><span class="skeleton skeleton-stat"></span><span class="skeleton skeleton-btn"></span></div>
+          </article>
+          <article class="ext-card ext-card--skeleton" aria-hidden="true">
+            <div class="ext-top"><span class="skeleton skeleton-tile"></span><span class="skeleton skeleton-pill"></span></div>
+            <span class="skeleton skeleton-title"></span>
+            <span class="skeleton skeleton-text"></span>
+            <span class="skeleton skeleton-text skeleton-text--short"></span>
+            <div class="ext-foot ext-foot--skeleton"><span class="skeleton skeleton-stat"></span><span class="skeleton skeleton-btn"></span></div>
+          </article>
+          <article class="ext-card ext-card--skeleton" aria-hidden="true">
+            <div class="ext-top"><span class="skeleton skeleton-tile"></span><span class="skeleton skeleton-pill"></span></div>
+            <span class="skeleton skeleton-title"></span>
+            <span class="skeleton skeleton-text"></span>
+            <span class="skeleton skeleton-text skeleton-text--short"></span>
+            <div class="ext-foot ext-foot--skeleton"><span class="skeleton skeleton-stat"></span><span class="skeleton skeleton-btn"></span></div>
+          </article>
+          <article class="ext-card ext-card--skeleton" aria-hidden="true">
+            <div class="ext-top"><span class="skeleton skeleton-tile"></span><span class="skeleton skeleton-pill"></span></div>
+            <span class="skeleton skeleton-title"></span>
+            <span class="skeleton skeleton-text"></span>
+            <span class="skeleton skeleton-text skeleton-text--short"></span>
+            <div class="ext-foot ext-foot--skeleton"><span class="skeleton skeleton-stat"></span><span class="skeleton skeleton-btn"></span></div>
+          </article>
+          <article class="ext-card ext-card--skeleton" aria-hidden="true">
+            <div class="ext-top"><span class="skeleton skeleton-tile"></span><span class="skeleton skeleton-pill"></span></div>
+            <span class="skeleton skeleton-title"></span>
+            <span class="skeleton skeleton-text"></span>
+            <span class="skeleton skeleton-text skeleton-text--short"></span>
+            <div class="ext-foot ext-foot--skeleton"><span class="skeleton skeleton-stat"></span><span class="skeleton skeleton-btn"></span></div>
+          </article>
+          <p class="sr-only" role="status">Loading extensions…</p>
+        </div>
+
+        <div class="empty" id="emptyState" hidden>
+          <span class="empty-icon" aria-hidden="true"><svg class="icon"><use id="emptyIconUse" href="#i-search"></use></svg></span>
+          <h3 id="emptyTitle">No extensions found</h3>
+          <p id="emptyCopy">Try a different word or browse another category.</p>
+          <div class="empty-actions">
+            <button class="btn btn--primary" id="emptyAction" type="button" data-reset-filters>Show all extensions</button>
+            <button class="btn btn--light" id="emptyClearSearch" type="button" hidden>Clear search</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Use-case templates and presets -->
+    <section class="presets" id="presets" aria-labelledby="presetsTitle">
+      <div class="container">
+        <div class="presets-head">
+          <div class="presets-head-copy">
+            <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Templates &amp; presets</span>
+            <h2 id="presetsTitle">Start from a <em>ready-made setup.</em></h2>
+            <p class="presets-lead">Use-case templates for common Telegram workflows. <strong>Apply preset</strong> adds its extensions to My extensions in one click. <strong>Download</strong> saves the settings as a JSON file you can keep with your team notes.</p>
+          </div>
+          <div class="presets-summary" aria-hidden="true">
+            <span class="presets-summary-icon"><svg class="icon"><use href="#i-grid"></use></svg></span>
+            <div><strong id="presetSummaryTitle">10 presets</strong><span>Settings, web steps, and macros</span></div>
+          </div>
+        </div>
+
+        <div class="presets-controls" role="search">
+          <label class="sr-only" for="presetSearch">Search presets</label>
+          <div class="presets-search">
+            <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+            <input id="presetSearch" type="search" autocomplete="off" spellcheck="false" placeholder="Search presets, use cases, or extensions" data-preset-search>
+            <button class="presets-reset" type="button" data-preset-reset hidden><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg><span>Reset</span></button>
+          </div>
+          <div class="preset-filters" id="presetFilters" role="group" aria-label="Filter presets by use case"></div>
+        </div>
+        <p class="presets-count" data-preset-count role="status" aria-live="polite">Showing 10 of 10 presets</p>
+        <div class="preset-grid" id="presetGrid"></div>
+        <div class="preset-empty" data-preset-empty hidden>
+          <span class="preset-empty-icon" aria-hidden="true"><svg class="icon"><use href="#i-search"></use></svg></span>
+          <strong>No presets match your search</strong>
+          <p>Try another word or use case, or show every preset again.</p>
+          <button class="btn btn--light preset-empty-btn" type="button" data-preset-reset>Show all presets</button>
+        </div>
+        <p class="presets-status sr-only" data-preset-status role="status" aria-live="polite"></p>
+        <p class="presets-foot"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg><span>Presets are starting templates. Apply saves the preset in this browser and adds its extensions to My extensions. It does not change settings inside third-party bots. Use the downloaded file or the copies as a checklist for each extension.</span></p>
+      </div>
+    </section>
+
+    <!-- For builders -->
+    <section class="builders" id="builders" aria-labelledby="buildersTitle">
+      <div class="container">
+        <div class="builder-panel">
+          <div class="builder-copy">
+            <span class="eyebrow eyebrow--light"><span class="eyebrow-line" aria-hidden="true"></span>For builders</span>
+            <h2 id="buildersTitle">Built something clever?<br><em>Put it in every chat.</em></h2>
+            <p>List your bot, mini app, or tool on TeleForge. A real person reviews every submission, so the right people find you fast.</p>
+
+            <div class="builder-actions">
+              <button class="btn btn--white" type="button" data-open-builder>
+                Submit your extension
+                <span class="btn-icon" aria-hidden="true"><svg class="icon"><use href="#i-arrow-up-right"></use></svg></span>
+              </button>
+              <button class="btn btn--ghost-light" type="button" data-open-setup>Open setup wizard</button>
+              <button class="btn btn--ghost-light" type="button" data-open-builder-test>Test in Telegram</button>
+              <a class="btn btn--ghost-light" href="#browse">Browse the store</a>
+            </div>
+
+            <dl class="builder-stats">
+              <div><dt>Average review</dt><dd>3 days</dd></div>
+              <div><dt>Monthly visitors</dt><dd>1.2M</dd></div>
+              <div><dt>Listing fee</dt><dd>0%</dd></div>
+            </dl>
+          </div>
+
+          <div class="builder-art" aria-hidden="true">
+            <div class="code-card">
+              <div class="code-top">
+                <span class="code-dots"><i></i><i></i><i></i></span>
+                <small>your-extension.js</small>
+              </div>
+              <pre><code><span class="c-purple">const</span> extension = {
+  <span class="c-blue">name</span>: <span class="c-green">"Starry Night"</span>,
+  <span class="c-blue">category</span>: <span class="c-green">"Design"</span>,
+  <span class="c-blue">worksIn</span>: [<span class="c-green">"chats"</span>, <span class="c-green">"groups"</span>],
+  <span class="c-blue">status</span>: <span class="c-yellow">"ready to ship"</span>
+};</code></pre>
+              <div class="code-foot"><span class="pulse" aria-hidden="true"></span> Preview ready</div>
+            </div>
+
+            <div class="builder-float">
+              <span class="mini-tile tile--lumen"><svg class="icon"><use href="#i-pen"></use></svg></span>
+              <div class="float-copy">
+                <strong>Starry Night</strong>
+                <span>by @you · just now</span>
+              </div>
+              <span class="live-pill">Live</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    </div>
+
+    <!-- Extension detail view (filled by features.js) -->
+    <section class="detail" id="detailView" hidden aria-labelledby="detailTitle"></section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a href="#top" class="logo" aria-label="TeleForge home">
+            <span class="logo-mark" aria-hidden="true"><svg class="icon"><use href="#i-forge"></use></svg></span>
+            <span class="logo-word">tele<span>forge</span></span>
+          </a>
+          <p>The curated store for Telegram bots, mini apps, and extensions. Fewer tabs. Better chats. Built-in listings, ratings, and reviews are sample content.</p>
+        </div>
+
+        <div class="footer-col">
+          <h3>Discover</h3>
+          <button type="button" data-open-backup>Backup &amp; sync</button>
+          <button type="button" data-open-status>Service status</button>
+          <button type="button" data-open-troubleshoot>Troubleshooting &amp; FAQ</button>
+          <button type="button" data-open-footprint>Performance &amp; footprint</button>
+          <a href="#presets">Presets gallery</a>
+          <a href="#browse" data-tab-link="trending">Trending</a>
+          <a href="#browse" data-tab-link="top">Top rated</a>
+          <a href="#browse" data-tab-link="new">New this week</a>
+        </div>
+
+        <div class="footer-col">
+          <h3>Categories</h3>
+          <a href="#browse" data-cat-link="ai">AI assistants</a>
+          <a href="#browse" data-cat-link="productivity">Productivity</a>
+          <a href="#browse" data-cat-link="finance">Finance</a>
+          <a href="#browse" data-cat-link="developer">Developer tools</a>
+        </div>
+
+        <div class="footer-col">
+          <h3>Builders</h3>
+          <button type="button" data-open-builder>Submit an extension</button>
+          <button type="button" data-open-setup>Bot setup wizard</button>
+          <button type="button" data-open-builder-test>Test in Telegram</button>
+          <a href="#builders">How listings work</a>
+          <a href="mailto:hello@teleforge.com">Contact the team</a>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>© 2026 TeleForge. All rights reserved.</span>
+        <span>Independent project · Not affiliated with Telegram Messenger LLP.</span>
+        <span class="footer-legal"><a href="terms.html">Terms</a><span aria-hidden="true">·</span><a href="privacy.html">Privacy</a><span aria-hidden="true">·</span><a href="mailto:hello@teleforge.com">Contact</a></span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Setup wizard dialog -->
+  <dialog class="builder-dialog setup-dialog" id="setupDialog" aria-labelledby="setupTitle">
+    <button class="dialog-close" id="setupClose" type="button" aria-label="Close setup wizard" data-close-setup>
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Setup wizard</span>
+    <h2 id="setupTitle">Connect your <em>bot.</em></h2>
+    <p class="dialog-lead">Pick a task below. Each path gives you the steps, a snippet to copy, and fixes for the errors people hit most.</p>
+
+    <div class="setup-tracks" role="group" aria-label="Setup task">
+      <button class="setup-track is-active" type="button" id="setupTrackWeb" data-setup-track="web" aria-pressed="true">
+        <span class="setup-track-icon" aria-hidden="true"><svg class="icon"><use href="#i-globe"></use></svg></span>
+        <span class="setup-track-copy"><strong>Telegram Web</strong><small>Pair a Telegram account</small></span>
+      </button>
+      <button class="setup-track" type="button" id="setupTrackToken" data-setup-track="token" aria-pressed="false">
+        <span class="setup-track-icon" aria-hidden="true"><svg class="icon"><use href="#i-lock"></use></svg></span>
+        <span class="setup-track-copy"><strong>Bot token</strong><small>Link a bot from BotFather</small></span>
+      </button>
+      <button class="setup-track" type="button" id="setupTrackWebhook" data-setup-track="webhook" aria-pressed="false">
+        <span class="setup-track-icon" aria-hidden="true"><svg class="icon"><use href="#i-bolt"></use></svg></span>
+        <span class="setup-track-copy"><strong>Webhook alerts</strong><small>Get updates as they arrive</small></span>
+      </button>
+    </div>
+
+    <div class="setup-status" aria-live="polite">
+      <span class="setup-pill" data-setup-pill="bot">Bot: checking…</span>
+      <span class="setup-pill" data-setup-pill="pair">Telegram account: checking…</span>
+    </div>
+
+    <!-- Track 1: Telegram Web -->
+    <section class="setup-panel" id="setupPanelWeb" data-setup-panel="web" aria-labelledby="setupTrackWeb">
+      <p class="setup-intro">Link the Telegram account you use in Telegram Web to this TeleForge account. You need a signed-in TeleForge account and a running bot.</p>
+      <div class="setup-state" data-setup-web-state role="status">Checking this server…</div>
+
+      <ol class="setup-steps">
+        <li class="setup-step">
+          <span class="setup-step-num" aria-hidden="true">1</span>
+          <div class="setup-step-body">
+            <strong>Sign in to TeleForge in this browser</strong>
+            <p>The pairing link belongs to the TeleForge account that asks for it. Sign in first so the bot links the right account.</p>
+            <div class="setup-step-actions" data-setup-signin-box>
+              <button class="btn btn--light setup-btn" type="button" data-open-account-from-setup>Sign in</button>
+            </div>
+          </div>
+        </li>
+        <li class="setup-step">
+          <span class="setup-step-num" aria-hidden="true">2</span>
+          <div class="setup-step-body">
+            <strong>Open Telegram Web</strong>
+            <p>Open Telegram Web in the same browser and sign in to the Telegram account you want to link.</p>
+            <div class="setup-step-actions">
+              <a class="btn btn--light setup-btn" href="https://web.telegram.org/a/" target="_blank" rel="noopener noreferrer">Open Telegram Web <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a>
+            </div>
+          </div>
+        </li>
+        <li class="setup-step">
+          <span class="setup-step-num" aria-hidden="true">3</span>
+          <div class="setup-step-body">
+            <strong>Make a pairing link and open it</strong>
+            <p>Press the button, then open the link in Telegram Web. Press <strong>Start</strong> in the chat with the bot. The link works once and lasts 30 minutes.</p>
+            <div class="setup-step-actions">
+              <button class="btn btn--primary setup-btn" type="button" data-setup-get-link>Get pairing link</button>
+            </div>
+            <div class="setup-snippet setup-snippet--pair" data-setup-pair-box hidden>
+              <div class="setup-snippet-head">
+                <span>Pairing link</span>
+                <button class="setup-copy" type="button" data-copy-setup="pair" aria-label="Copy pairing link">Copy</button>
+              </div>
+              <code class="setup-pair-link" data-setup-pair-link></code>
+              <p class="setup-snippet-note" data-setup-pair-expiry></p>
+              <div class="setup-snippet-actions">
+                <a class="btn btn--primary setup-btn" data-setup-pair-open href="https://web.telegram.org/a/" target="_blank" rel="noopener noreferrer" hidden>Open pairing link <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a>
+              </div>
+            </div>
+          </div>
+        </li>
+        <li class="setup-step">
+          <span class="setup-step-num" aria-hidden="true">4</span>
+          <div class="setup-step-body">
+            <strong>Check the link</strong>
+            <p>After you press Start, the bot replies with the email on your TeleForge account. Then press the button here.</p>
+            <div class="setup-step-actions">
+              <button class="btn btn--light setup-btn" type="button" data-setup-check-pair>Check pairing status</button>
+            </div>
+            <p class="setup-result" data-setup-web-result role="status" hidden></p>
+          </div>
+        </li>
+      </ol>
+
+      <p class="setup-note">This links a Telegram account to TeleForge. It does not add an extension. To connect an extension, use <strong>Add</strong> on the extension page.</p>
+
+      <h3 class="setup-subhead">Common error checks</h3>
+      <div class="setup-errors">
+        <details class="setup-error">
+          <summary>The bot does not answer after I press Start</summary>
+          <p>The server has no bot token, or the token is wrong. Finish the Bot token path, restart the server, then open a new pairing link and press Start again.</p>
+        </details>
+        <details class="setup-error">
+          <summary>The link says the pairing code expired</summary>
+          <p>Pairing links work once and last 30 minutes. Press <strong>Get pairing link</strong> again and open the new link. Do not reuse an old one.</p>
+        </details>
+        <details class="setup-error">
+          <summary>The wrong Telegram account got linked</summary>
+          <p>One Telegram account links to one TeleForge account. Sign in to the right TeleForge account, make a new link, open it in the right Telegram account, and press Start. The new link replaces the old one.</p>
+        </details>
+        <details class="setup-error">
+          <summary>I cannot press Get pairing link</summary>
+          <p>Sign in to TeleForge first, and make sure this server has a bot token. The status at the top of this window shows which part is missing.</p>
+        </details>
+      </div>
+    </section>
+
+    <!-- Track 2: Bot token -->
+    <section class="setup-panel" id="setupPanelToken" data-setup-panel="token" aria-labelledby="setupTrackToken" hidden>
+      <p class="setup-intro">A bot token connects TeleForge to a Telegram bot. Get one from BotFather, check it here, add it to your server settings, then restart the server.</p>
+      <div class="setup-state" data-setup-token-state role="status">Checking this server…</div>
+
+      <ol class="setup-steps">
+        <li class="setup-step">
+          <span class="setup-step-num" aria-hidden="true">1</span>
+          <div class="setup-step-body">
+            <strong>Get a token from BotFather</strong>
+            <p>Open BotFather in Telegram and send <code>/newbot</code> for a new bot, or <code>/token</code> for a bot you already have. Copy the full token.</p>
+            <div class="setup-step-actions">
+              <a class="btn btn--light setup-btn" href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">Open BotFather <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a>
+            </div>
+          </div>
+        </li>
+        <li class="setup-step">
+          <span class="setup-step-num" aria-hidden="true">2</span>
+          <div class="setup-step-body">
+            <strong>Check the token with Telegram</strong>
+            <p>Paste the token below. This page sends it once to this server, which asks Telegram who owns it. TeleForge does not save the token.</p>
+            <form class="setup-check-form" data-setup-token-form novalidate>
+              <label class="sr-only" for="setupTokenInput">Bot token from BotFather</label>
+              <input id="setupTokenInput" name="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="123456789:AA…" aria-describedby="setupTokenHint">
+              <button class="btn btn--primary setup-btn" type="submit">Check token</button>
+            </form>
+            <p class="setup-hint" id="setupTokenHint">Example shape: <code>123456789:AA…</code>. Never share a token or commit it to a public place.</p>
+            <p class="setup-result" data-setup-token-result role="status" hidden></p>
+          </div>
+        </li>
+        <li class="setup-step">
+          <span class="setup-step-num" aria-hidden="true">3</span>
+          <div class="setup-step-body">
+            <strong>Add the token to your server settings</strong>
+            <p>Add these lines to your <code>.env</code> file or your host’s environment settings. Use the bot username that Telegram showed in the last step, without the @.</p>
+            <div class="setup-snippet">
+              <div class="setup-snippet-head">
+                <span>.env</span>
+                <button class="setup-copy" type="button" data-copy-setup="env-token" aria-label="Copy bot token settings">Copy</button>
+              </div>
+              <pre class="setup-code"><code data-setup-code="env-token">TELEGRAM_BOT_TOKEN=123456789:AAExampleTokenFromBotFather
+TELEGRAM_BOT=your_bot_username
+TELEGRAM_HANDOFF=bot</code></pre>
+            </div>
+            <p class="setup-hint">Keep <code>TELEGRAM_HANDOFF=bot</code>, or set <code>miniapp</code> if your bot opens TeleForge as a Mini App. For a direct Mini App link (<code>t.me/&lt;bot&gt;/&lt;app&gt;</code>), also set <code>TELEGRAM_APP</code> to the short app name from BotFather. Restart <code>node server.js</code> after saving.</p>
+          </div>
+        </li>
+        <li class="setup-step">
+          <span class="setup-step-num" aria-hidden="true">4</span>
+          <div class="setup-step-body">
+            <strong>Check the token this server is using</strong>
+            <p>After a restart, the server log prints the bot name and how it gets updates. You can also ask Telegram from here.</p>
+            <div class="setup-step-actions">
+              <button class="btn btn--light setup-btn" type="button" data-setup-check-server-token>Check server token</button>
+            </div>
+            <p class="setup-result" data-setup-token-server-result role="status" hidden></p>
+          </div>
+        </li>
+      </ol>
+
+      <h3 class="setup-subhead">Common error checks</h3>
+      <div class="setup-errors">
+        <details class="setup-error">
+          <summary>Telegram says 401 Unauthorized or Not Found</summary>
+          <p>The token is wrong or has an extra space. Copy the full token from BotFather again. It starts with the bot number, then a colon. If you shared a token by mistake, send <code>/revoke</code> to BotFather and use the new one.</p>
+        </details>
+        <details class="setup-error">
+          <summary>Telegram says 409 Conflict</summary>
+          <p>A webhook and polling are both active. Pick one path: webhook (recommended) or <code>TELEGRAM_POLLING=1</code> for a local test. Turn the other one off, then restart the server.</p>
+        </details>
+        <details class="setup-error">
+          <summary>The bot stays silent after I add the token</summary>
+          <p>Restart the server after changing the environment. Check the server log: <code>Telegram bot: off</code> means the token is missing. <code>no webhook URL</code> means <code>PUBLIC_URL</code> is missing or not <code>https</code>.</p>
+        </details>
+        <details class="setup-error">
+          <summary>The bot username does not match</summary>
+          <p>Press <strong>Check token</strong>. If Telegram shows a different username than the one in <code>TELEGRAM_BOT</code>, put the username from the check into <code>TELEGRAM_BOT</code> and restart. The Add buttons use that username.</p>
+        </details>
+      </div>
+    </section>
+
+    <!-- Track 3: Webhook notifications -->
+    <section class="setup-panel" id="setupPanelWebhook" data-setup-panel="webhook" aria-labelledby="setupTrackWebhook" hidden>
+      <p class="setup-intro">A webhook lets Telegram push messages to TeleForge as they arrive. It needs a public <code>https://</code> address for this server. The server sets the webhook for you at startup.</p>
+      <div class="setup-state" data-setup-webhook-state role="status">Checking this server…</div>
+
+      <ol class="setup-steps">
+        <li class="setup-step">
+          <span class="setup-step-num" aria-hidden="true">1</span>
+          <div class="setup-step-body">
+            <strong>Put this server behind HTTPS</strong>
+            <p>Use a public domain with a valid certificate. Check that the health address answers in a browser or a terminal.</p>
+            <div class="setup-snippet">
+              <div class="setup-snippet-head">
+                <span>Check the server</span>
+                <button class="setup-copy" type="button" data-copy-setup="health" aria-label="Copy health check command">Copy</button>
+              </div>
+              <pre class="setup-code"><code data-setup-code="health">curl https://your-domain.example/api/health</code></pre>
+            </div>
+            <p class="setup-hint">A good reply starts with <code>{"ok":true</code> and shows the Telegram handler state.</p>
+          </div>
+        </li>
+        <li class="setup-step">
+          <span class="setup-step-num" aria-hidden="true">2</span>
+          <div class="setup-step-body">
+            <strong>Add the webhook settings and restart</strong>
+            <p>Add these lines to your <code>.env</code> file or your host’s environment settings. Keep <code>TELEGRAM_POLLING</code> off, then restart <code>node server.js</code>.</p>
+            <div class="setup-snippet">
+              <div class="setup-snippet-head">
+                <span>.env</span>
+                <button class="setup-copy" type="button" data-copy-setup="env-webhook" aria-label="Copy webhook settings">Copy</button>
+              </div>
+              <pre class="setup-code"><code data-setup-code="env-webhook">PUBLIC_URL=https://your-domain.example
+TELEGRAM_WEBHOOK_URL=https://your-domain.example/api/telegram/webhook
+TELEGRAM_WEBHOOK_SECRET=pick-a-long-random-secret</code></pre>
+            </div>
+            <p class="setup-hint">Use letters, numbers, <code>_</code> and <code>-</code> for the secret. The server calls Telegram at startup and registers this address with the secret.</p>
+          </div>
+        </li>
+        <li class="setup-step">
+          <span class="setup-step-num" aria-hidden="true">3</span>
+          <div class="setup-step-body">
+            <strong>Or set the webhook by hand</strong>
+            <p>If your host does not let the server set the webhook, run this command in your own terminal. Replace the token, domain and secret first.</p>
+            <details class="setup-more">
+              <summary>Show the curl command</summary>
+              <div class="setup-snippet">
+                <div class="setup-snippet-head">
+                  <span>Terminal</span>
+                  <button class="setup-copy" type="button" data-copy-setup="curl-webhook" aria-label="Copy setWebhook command">Copy</button>
+                </div>
+                <pre class="setup-code"><code data-setup-code="curl-webhook">curl -X POST "https://api.telegram.org/bot&lt;TOKEN&gt;/setWebhook" \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://your-domain.example/api/telegram/webhook","secret_token":"&lt;SECRET&gt;","allowed_updates":["message"]}'</code></pre>
+              </div>
+              <p class="setup-hint">This command contains your bot token. Run it in private and do not share the screen or shell history.</p>
+            </details>
+          </div>
+        </li>
+        <li class="setup-step">
+          <span class="setup-step-num" aria-hidden="true">4</span>
+          <div class="setup-step-body">
+            <strong>Check the webhook</strong>
+            <p>Ask Telegram what webhook this bot has right now. This shows pending updates and the last error, if any.</p>
+            <div class="setup-step-actions">
+              <button class="btn btn--primary setup-btn" type="button" data-setup-check-webhook>Check webhook</button>
+            </div>
+            <div class="setup-result" data-setup-webhook-result role="status" hidden></div>
+          </div>
+        </li>
+      </ol>
+
+      <h3 class="setup-subhead">Common error checks</h3>
+      <div class="setup-errors">
+        <details class="setup-error">
+          <summary>409 Conflict: can’t use getUpdates while a webhook is active</summary>
+          <p><code>TELEGRAM_POLLING=1</code> is on while a webhook is set. Turn polling off and restart, or remove the webhook first. Use one path only.</p>
+        </details>
+        <details class="setup-error">
+          <summary>400 Bad Request: bad webhook: HTTPS url must be provided</summary>
+          <p>The webhook address must start with <code>https://</code>. Check the spelling of the domain and that the path ends with <code>/api/telegram/webhook</code>.</p>
+        </details>
+        <details class="setup-error">
+          <summary>Wrong response from the webhook: 401 Unauthorized</summary>
+          <p>The webhook secret does not match. Set <code>TELEGRAM_WEBHOOK_SECRET</code> on the server, restart, and let the server set the webhook again. If you set it by hand, use the same secret in both places.</p>
+        </details>
+        <details class="setup-error">
+          <summary>Wrong response from the webhook: 404 Not Found</summary>
+          <p>The domain is right but the path is not. TeleForge answers at <code>/api/telegram/webhook</code> on the same server that serves the store.</p>
+        </details>
+        <details class="setup-error">
+          <summary>Connection timed out, SSL error, or pending updates keep growing</summary>
+          <p>Telegram cannot reach your server. Check that the domain resolves, port 443 is open, the certificate is valid, and no proxy blocks POST requests. Then press <strong>Check webhook</strong> again.</p>
+        </details>
+      </div>
+    </section>
+
+    <p class="setup-foot"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg><span>Checks run from this server only when you press a button. The wizard never shows a saved bot token in the page, and nothing here sends messages to other people.</span></p>
+    <p class="sr-only" data-setup-copy-status aria-live="polite"></p>
+  </dialog>
+
+  <!-- Builder submission dialog -->
+  <dialog class="builder-dialog builder-dialog--form" id="builderDialog" aria-labelledby="builderDialogTitle">
+    <button class="dialog-close" id="dialogClose" type="button" aria-label="Close dialog">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+
+    <div id="builderFormView">
+      <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span><span id="builderEyebrow">Builder submission</span></span>
+      <h2 id="builderDialogTitle">List your <em>extension.</em></h2>
+      <p class="dialog-lead" id="builderDialogLead">Tell us the basics. A real person reviews every submission, usually within three working days.</p>
+
+      <div class="editing-banner" id="editingBanner" hidden>
+        <span class="editing-banner-copy">
+          <svg class="icon" aria-hidden="true"><use href="#i-pen"></use></svg>
+          Editing <strong id="editingRef"></strong>
+        </span>
+        <button class="editing-cancel" type="button" data-cancel-edit>Cancel edit</button>
+      </div>
+
+      <form class="submit-form" id="submitForm" novalidate>
+        <p class="form-error-summary" id="formErrorSummary" role="alert" hidden></p>
+        <div class="form-row">
+          <div class="field">
+            <label for="subName">Extension name</label>
+            <input id="subName" name="name" type="text" maxlength="40" required autocomplete="off" placeholder="e.g. Starry Night" aria-describedby="subNameError" autofocus>
+            <p class="field-error" id="subNameError" role="alert" hidden></p>
+          </div>
+          <div class="field">
+            <label for="subCategory">Category</label>
+            <select id="subCategory" name="category" required aria-describedby="subCategoryError">
+              <option value="">Choose a category</option>
+              <option value="ai">AI</option>
+              <option value="productivity">Productivity</option>
+              <option value="finance">Finance</option>
+              <option value="design">Design</option>
+              <option value="music">Music</option>
+              <option value="lifestyle">Lifestyle</option>
+              <option value="developer">Developer</option>
+            </select>
+            <p class="field-error" id="subCategoryError" role="alert" hidden></p>
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-head">
+            <label for="subPitch">One-line pitch</label>
+            <span class="char-count" id="pitchCount" aria-hidden="true">0/90</span>
+          </div>
+          <input id="subPitch" name="pitch" type="text" maxlength="90" required autocomplete="off" placeholder="What does it do, and who does it help?" aria-describedby="subPitchError">
+          <p class="field-error" id="subPitchError" role="alert" hidden></p>
+        </div>
+
+        <div class="form-row">
+          <div class="field">
+            <label for="subLink">Public link or demo</label>
+            <input id="subLink" name="link" type="url" required autocomplete="url" placeholder="https://t.me/your_bot" aria-describedby="subLinkError">
+            <p class="field-error" id="subLinkError" role="alert" hidden></p>
+            <p class="field-hint builder-test-hint">Not listed yet? <button class="link-btn" type="button" data-open-builder-test>Test this link in Telegram</button></p>
+          </div>
+          <div class="field">
+            <label for="subEmail">Support email</label>
+            <input id="subEmail" name="email" type="email" required autocomplete="email" placeholder="support@yourdomain.com" aria-describedby="subEmailError">
+            <p class="field-error" id="subEmailError" role="alert" hidden></p>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="subPrivacy">Privacy policy link</label>
+          <input id="subPrivacy" name="privacy" type="url" required autocomplete="url" placeholder="https://yourdomain.com/privacy" aria-describedby="subPrivacyError">
+          <p class="field-error" id="subPrivacyError" role="alert" hidden></p>
+        </div>
+
+        <fieldset class="field fieldset">
+          <legend class="field-label">Where does it work? <span class="optional">Optional</span></legend>
+          <div class="check-group">
+            <label class="check-chip"><input type="checkbox" name="worksIn" value="Chats" checked>Chats</label>
+            <label class="check-chip"><input type="checkbox" name="worksIn" value="Groups" checked>Groups</label>
+            <label class="check-chip"><input type="checkbox" name="worksIn" value="Channels">Channels</label>
+          </div>
+        </fieldset>
+
+        <div class="field">
+          <label for="subNotes">Notes for the reviewer <span class="optional">Optional</span></label>
+          <textarea id="subNotes" name="notes" maxlength="300" placeholder="Anything we should know before we test it?"></textarea>
+        </div>
+
+        <div class="field field--media">
+          <label for="subMedia">Showcase photos and videos <span class="optional">Optional</span></label>
+          <p class="field-hint">Show your extension on its store page. Add up to 6 files. Photos: PNG, JPG, WebP, or GIF, up to 5 MB each. Videos: MP4 or WebM, up to 15 MB each.</p>
+          <div class="media-picker">
+            <input class="sr-only" id="subMedia" type="file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm" multiple>
+            <label class="media-pick-btn" id="mediaPickLabel" for="subMedia">
+              <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
+              <span>Choose photos or videos</span>
+            </label>
+            <p class="field-hint" id="mediaPickerNote">Uploads are saved to your account as soon as you pick them. They show on the store page after a reviewer approves the listing.</p>
+          </div>
+          <p class="field-error" id="subMediaError" role="alert" hidden></p>
+          <div class="media-resume" id="mediaResume" hidden>
+            <p class="media-resume-title">Unfinished uploads</p>
+            <ul class="media-resume-list" id="mediaResumeList"></ul>
+          </div>
+          <ul class="media-progress-list" id="mediaProgress" aria-label="Upload progress" hidden></ul>
+          <ul class="media-list" id="mediaList" aria-label="Showcase files" aria-live="polite"></ul>
+        </div>
+
+        <div class="field confirm-field">
+          <label class="confirm-line" for="subConfirm">
+            <input id="subConfirm" name="confirm" type="checkbox" required aria-describedby="subConfirmError">
+            <span>I confirm this is my extension and the details above are correct.</span>
+          </label>
+          <p class="field-error" id="subConfirmError" role="alert" hidden></p>
+        </div>
+
+        <div class="form-actions">
+          <button class="btn btn--primary" type="submit" id="submitBtn"><span id="submitBtnLabel">Submit for review</span> <span class="btn-icon" aria-hidden="true"><svg class="icon"><use href="#i-arrow-right"></use></svg></span></button>
+          <button class="btn btn--light" type="button" data-close-builder>Cancel</button>
+        </div>
+        <p class="form-note" id="formNote">Your submission is saved to your account and sent to the review queue. You can edit or withdraw it until a reviewer approves it.</p>
+      </form>
+    </div>
+
+    <div class="submit-success" id="builderSuccess" hidden>
+      <span class="success-icon" aria-hidden="true"><svg class="icon"><use href="#i-check"></use></svg></span>
+      <h3 id="successTitle">You’re in the queue!</h3>
+      <p id="successBody"></p>
+      <div class="success-ref"><span>Reference</span><strong id="successRef"></strong></div>
+      <p class="success-meta" id="successMeta"></p>
+      <div class="success-actions" id="successNewActions">
+        <button class="btn btn--primary" type="button" data-view-submissions>View my submissions</button>
+        <button class="btn btn--light" type="button" data-open-builder-test>Test in Telegram</button>
+        <button class="btn btn--light" type="button" data-submit-another>Submit another</button>
+      </div>
+      <div class="success-actions" id="successEditActions" hidden>
+        <button class="btn btn--primary" type="button" data-view-submissions>Back to My extensions</button>
+        <button class="btn btn--light" type="button" data-close-builder>Done</button>
+      </div>
+      <p class="success-note" id="successNote">Track review status under My extensions. You can edit or withdraw while the review is open.</p>
+    </div>
+  </dialog>
+
+  <!-- My extensions dialog -->
+  <dialog class="builder-dialog library-dialog" id="libraryDialog" aria-labelledby="libraryTitle" tabindex="-1">
+    <button class="dialog-close" id="libraryClose" type="button" aria-label="Close dialog">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>My extensions</span>
+    <h2 id="libraryTitle">Saved for <em>your chats.</em></h2>
+    <p class="dialog-lead" id="libraryLead">Extensions you added. Sign in to keep them on every device.</p>
+
+    <div class="library-tabs" id="libraryTabs" role="tablist" aria-label="My extensions views">
+      <button class="library-tab is-active" type="button" role="tab" id="libraryTabSaved" aria-selected="true" aria-controls="libraryPanelSaved" data-library-tab="saved"><svg class="icon" aria-hidden="true"><use href="#i-grid"></use></svg><span>Saved &amp; submissions</span></button>
+      <button class="library-tab" type="button" role="tab" id="libraryTabStats" aria-selected="false" aria-controls="libraryPanelStats" data-library-tab="stats" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-chart"></use></svg><span>Statistics</span></button>
+    </div>
+
+    <div class="library-panel" id="libraryPanelSaved" role="tabpanel" aria-labelledby="libraryTabSaved">
+    <div class="library-account" id="libraryAccount"></div>
+
+    <ul class="library-list" id="libraryList"></ul>
+    <div class="library-more" id="libraryMore" hidden>
+      <a class="btn btn--light" href="#browse" data-close-library>Find more extensions <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+    </div>
+
+    <div class="library-presets" id="libraryPresets" hidden>
+      <div class="library-presets-head">
+        <h3>Applied presets <span class="count-pill" id="libraryPresetCount">0</span></h3>
+        <span class="library-sub-lead">Saved in this browser. Extensions stay in My extensions if you remove a preset.</span>
+      </div>
+      <ul class="library-preset-list" id="libraryPresetList"></ul>
+    </div>
+
+    <div class="library-submissions" id="librarySubmissions" hidden>
+      <div class="library-submissions-head">
+        <h3>Your submissions <span class="count-pill" id="submissionCount">0</span></h3>
+        <span class="library-sub-lead">Review status shows here.</span>
+      </div>
+      <ul class="sub-list" id="submissionList"></ul>
+    </div>
+
+    <p class="dialog-note" id="libraryNote">Add opens Telegram to connect the extension. Remove takes it out of this list.</p>
+    <div class="library-backup-row">
+      <button class="side-link" type="button" data-open-backup><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg><span>Backup &amp; sync: export or import your theme, shortcuts, rules, saved extensions, and recent searches</span></button>
+    </div>
+    </div>
+
+    <section class="stats-panel" id="libraryPanelStats" role="tabpanel" aria-labelledby="libraryTabStats" hidden>
+      <div class="stats-body" id="statsContent"></div>
+    </section>
+  </dialog>
+
+  <!-- Account dialog -->
+  <dialog class="builder-dialog account-dialog" id="accountDialog" aria-labelledby="accountTitle">
+    <button class="dialog-close" id="accountClose" type="button" aria-label="Close dialog">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+
+    <div id="accountLoadingView" hidden>
+      <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Your account</span>
+      <h2 id="accountLoadingTitle">Checking your <em>sign-in.</em></h2>
+      <p class="dialog-lead">One moment while we check this browser for your TeleForge account.</p>
+      <div class="account-skeleton" aria-hidden="true">
+        <div class="account-skeleton-card">
+          <span class="skeleton skeleton-avatar skeleton-avatar--lg"></span>
+          <div class="account-skeleton-copy">
+            <span class="skeleton skeleton-line skeleton-line--45"></span>
+            <span class="skeleton skeleton-line skeleton-line--65"></span>
+          </div>
+        </div>
+        <div class="account-skeleton-form">
+          <span class="skeleton skeleton-line skeleton-line--35"></span>
+          <span class="skeleton skeleton-field"></span>
+          <span class="skeleton skeleton-line skeleton-line--35"></span>
+          <span class="skeleton skeleton-field"></span>
+          <span class="skeleton skeleton-btn skeleton-btn--lg"></span>
+        </div>
+      </div>
+      <p class="sr-only" role="status">Checking your sign-in…</p>
+    </div>
+
+    <div id="accountAuthView">
+      <span class="eyebrow" id="accountAuthEyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Your account</span>
+      <h2 id="accountTitle">Sign in to <em>TeleForge.</em></h2>
+      <p class="dialog-lead" id="accountLead">Keep your saved list on every device. Track your submissions and their review status.</p>
+
+      <div class="account-tabs" id="accountTabs" role="group" aria-label="Account mode">
+        <button class="account-tab is-active" type="button" id="accountTabSignin" data-account-mode="signin" aria-pressed="true">Sign in</button>
+        <button class="account-tab" type="button" id="accountTabSignup" data-account-mode="signup" aria-pressed="false">Create account</button>
+      </div>
+
+      <form class="submit-form account-form" id="accountForm" novalidate>
+        <p class="form-error-summary" id="accountError" role="alert" tabindex="-1" hidden></p>
+        <p class="form-success" id="accountSuccess" role="status" hidden></p>
+        <p class="account-forgot-row" id="accountVerifyRow" hidden><button class="link-btn" type="button" id="accountResendBtn">Resend verification email</button></p>
+        <div class="field" id="accountNameField" hidden>
+          <label for="accName">Your name</label>
+          <input id="accName" name="name" type="text" maxlength="60" autocomplete="name" placeholder="e.g. Maya Chen">
+        </div>
+        <div class="field" id="accountEmailField">
+          <label for="accEmail">Email</label>
+          <input id="accEmail" name="email" type="email" maxlength="160" required autocomplete="email" placeholder="you@example.com">
+        </div>
+        <div class="field" id="accountPasswordField">
+          <label for="accPassword" id="accPasswordLabel">Password</label>
+          <input id="accPassword" name="password" type="password" maxlength="200" required autocomplete="current-password" placeholder="At least 8 characters" aria-describedby="accPasswordHint">
+          <p class="field-hint" id="accPasswordHint">Use 8 characters or more.</p>
+          <p class="account-forgot-row" id="accountForgotRow"><button class="link-btn" type="button" id="accountForgotBtn">Forgot password?</button></p>
+        </div>
+        <div class="field" id="accountConfirmField" hidden>
+          <label for="accPasswordConfirm">Confirm new password</label>
+          <input id="accPasswordConfirm" name="password-confirm" type="password" maxlength="200" autocomplete="new-password" placeholder="Type the password again">
+        </div>
+        <div class="form-actions">
+          <button class="btn btn--primary" type="submit" id="accountSubmit"><span id="accountSubmitLabel">Sign in</span> <span class="btn-icon" aria-hidden="true"><svg class="icon"><use href="#i-arrow-right"></use></svg></span></button>
+          <button class="btn btn--light" type="button" data-close-account>Cancel</button>
+        </div>
+        <p class="form-note" id="accountNote">Saved extensions and submissions follow your account on every device. You can reset your password by email if you forget it.</p>
+        <p class="account-back-row" id="accountBackRow" hidden><button class="link-btn" type="button" id="accountBackBtn">Back to sign in</button></p>
+      </form>
+
+      <div id="accountVerifyView" hidden>
+        <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Verify your email</span>
+        <h2 id="accountVerifyTitle">Check your <em>inbox.</em></h2>
+        <p class="dialog-lead">We sent a verification link to <strong id="accountVerifyEmail"></strong>. Open the link in that email to finish your account. The link expires in 24 hours.</p>
+        <p class="form-error-summary" id="verifyError" role="alert" tabindex="-1" hidden></p>
+        <p class="form-success" id="verifySuccess" role="status" hidden></p>
+        <div class="form-actions">
+          <button class="btn btn--primary" type="button" id="verifyResendBtn"><span id="verifyResendLabel">Send a new link</span> <span class="btn-icon" aria-hidden="true"><svg class="icon"><use href="#i-arrow-right"></use></svg></span></button>
+          <button class="btn btn--light" type="button" id="verifyBackBtn">Back to sign in</button>
+        </div>
+        <p class="form-note">No email yet? Check your spam folder, or send a new link. You can close this window; the link works on any device.</p>
+      </div>
+    </div>
+
+    <div id="accountSignedInView" hidden>
+      <div id="accountSignedInMain">
+        <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Your account</span>
+        <h2 id="accountTitleSignedIn">Signed in to <em>TeleForge.</em></h2>
+        <p class="dialog-lead" id="accountSignedLead">Your saved list and submissions are tied to this account.</p>
+
+        <div class="account-card">
+          <span class="account-avatar account-avatar--lg" id="accountBigAvatar" aria-hidden="true">M</span>
+          <div class="account-card-copy">
+            <strong id="accountCardName"></strong>
+            <span id="accountCardEmail"></span>
+            <span class="account-role" id="accountRole"></span>
+          </div>
+        </div>
+
+        <div class="account-actions">
+          <button class="btn btn--primary" type="button" data-open-admin-panel id="accountAdminPanelBtn" hidden>Admin panel</button>
+          <button class="btn btn--light" type="button" data-open-admin id="accountAdminBtn" hidden>Review queue</button>
+          <button class="btn btn--light" type="button" data-open-ai-reviews id="accountAiReviewsBtn" hidden>AI reviews</button>
+          <button class="btn btn--light" type="button" data-open-library-from-account>My extensions</button>
+          <button class="btn btn--light" type="button" id="accountChangePasswordBtn">Change password</button>
+          <button class="btn btn--light" type="button" id="accountSessionsBtn">Signed-in devices</button>
+          <button class="btn btn--light" type="button" id="accountSignOutOthers">Sign out of other devices</button>
+          <button class="btn btn--light account-signout" type="button" id="accountSignOut">Sign out</button>
+        </div>
+        <section class="account-devices" aria-labelledby="accountDevicesTitle">
+          <div class="account-devices-head">
+            <h3 id="accountDevicesTitle">Signed-in devices <span class="account-devices-count" id="accountDevicesCount"></span></h3>
+            <button class="mini-link" type="button" id="accountDevicesRefresh">Refresh</button>
+          </div>
+          <p class="form-error-summary" id="accountDevicesError" role="alert" tabindex="-1" hidden></p>
+          <p class="form-success" id="accountDevicesSuccess" role="status" hidden></p>
+          <ul class="session-list session-list--inline" id="accountDevicesList" aria-live="polite"></ul>
+          <p class="form-note">Each device signed in to your account, with its place and last activity. <strong>Sign out</strong> ends that device right away. The device comes from the browser at sign-in, and the place comes from the network location when the server can see it.</p>
+        </section>
+        <p class="account-delete-row"><button class="link-btn account-delete-link" type="button" id="accountDeleteBtn">Delete account</button></p>
+      </div>
+
+      <div id="accountPasswordView" hidden>
+        <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Your account</span>
+        <h2 id="accountPasswordTitle">Change your <em>password.</em></h2>
+        <p class="dialog-lead">Enter your current password, then choose a new one. You stay signed in on this device. Other devices are signed out.</p>
+
+        <form class="submit-form account-form" id="passwordForm" novalidate>
+          <p class="form-error-summary" id="passwordError" role="alert" tabindex="-1" hidden></p>
+          <p class="form-success" id="passwordSuccess" role="status" hidden></p>
+          <div class="field" id="pwCurrentField">
+            <label for="pwCurrent">Current password</label>
+            <input id="pwCurrent" name="current-password" type="password" maxlength="200" required autocomplete="current-password" placeholder="Your current password">
+          </div>
+          <div class="field" id="pwNewField">
+            <label for="pwNew">New password</label>
+            <input id="pwNew" name="new-password" type="password" maxlength="200" required autocomplete="new-password" placeholder="At least 8 characters" aria-describedby="pwNewHint">
+            <p class="field-hint" id="pwNewHint">Use 8 characters or more. Pick a password you do not use on other sites.</p>
+          </div>
+          <div class="field" id="pwConfirmField">
+            <label for="pwConfirm">Confirm new password</label>
+            <input id="pwConfirm" name="confirm-password" type="password" maxlength="200" required autocomplete="new-password" placeholder="Type the new password again">
+          </div>
+          <div class="form-actions">
+            <button class="btn btn--primary" type="submit" id="passwordSubmit"><span id="passwordSubmitLabel">Update password</span> <span class="btn-icon" aria-hidden="true"><svg class="icon"><use href="#i-arrow-right"></use></svg></span></button>
+            <button class="btn btn--light" type="button" id="passwordCancel">Back to account</button>
+          </div>
+          <p class="form-note">After the change, use the new password the next time you sign in. Your saved list and submissions stay as they are.</p>
+        </form>
+      </div>
+
+      <div id="accountDeleteView" hidden>
+        <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Your account</span>
+        <h2 id="accountDeleteTitle">Delete your <em>account?</em></h2>
+        <p class="dialog-lead">This cannot be undone. Enter your password to confirm. It removes your account and signs you out on every device. Your saved list, submissions, and bug reports are also removed, including listings that are already live in the store. Reviewers are told when a live listing is taken down.</p>
+
+        <form class="submit-form account-form" id="deleteForm" novalidate>
+          <p class="form-error-summary" id="deleteError" role="alert" tabindex="-1" hidden></p>
+          <div class="field" id="deletePasswordField">
+            <label for="deletePassword">Current password</label>
+            <input id="deletePassword" name="current-password" type="password" maxlength="200" required autocomplete="current-password" placeholder="Enter your current password" aria-describedby="deletePasswordHint">
+            <p class="field-hint" id="deletePasswordHint">This confirms it is you. Someone using your signed-in browser cannot delete the account without your password.</p>
+          </div>
+          <div class="form-actions">
+            <button class="btn btn--danger" type="submit" id="accountDeleteConfirm"><span id="deleteConfirmLabel">Delete my account</span> <span class="btn-icon" aria-hidden="true"><svg class="icon"><use href="#i-arrow-right"></use></svg></span></button>
+            <button class="btn btn--light" type="button" id="accountDeleteCancel">Keep my account</button>
+          </div>
+          <p class="form-note">Your name, email, password, and sign-in sessions are removed. You can make a new account later with the same email.</p>
+        </form>
+      </div>
+
+      <div id="accountSessionsView" hidden>
+        <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Your account</span>
+        <h2 id="accountSessionsTitle">Where you are <em>signed in.</em></h2>
+        <p class="dialog-lead">Each device that is signed in to your account, with its place and last activity. <strong>Sign out</strong> ends that device right away.</p>
+        <p class="form-error-summary" id="sessionsError" role="alert" tabindex="-1" hidden></p>
+        <p class="form-success" id="sessionsSuccess" role="status" hidden></p>
+        <ul class="session-list" id="sessionsList" aria-live="polite"></ul>
+        <div class="form-actions">
+          <button class="btn btn--light" type="button" id="sessionsBackBtn">Back to account</button>
+          <button class="btn btn--light" type="button" id="sessionsRefreshBtn">Refresh</button>
+        </div>
+        <p class="form-note">The device comes from the browser at sign-in. The place comes from the network location at sign-in when the server can see it; otherwise it shows "Not known". Last activity updates as the device uses the site.</p>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Admin review dialog -->
+  <dialog class="builder-dialog admin-dialog" id="adminDialog" aria-labelledby="adminTitle">
+    <button class="dialog-close" id="adminClose" type="button" aria-label="Close dialog">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Review queue</span>
+    <h2 id="adminTitle">Review <em>submissions.</em></h2>
+    <p class="dialog-lead">Approving publishes the listing in the store right away. Requesting changes or rejecting needs a short note for the builder.</p>
+
+    <div class="admin-notices" id="adminNotices" aria-live="polite" hidden></div>
+
+    <div class="admin-engine" id="adminEngine" hidden></div>
+
+    <div class="admin-compat" id="adminCompat" hidden></div>
+
+    <div class="admin-tabs" role="group" aria-label="Filter submissions">
+      <button class="admin-tab is-active" type="button" data-admin-tab="pending" aria-pressed="true">Pending <span class="count-pill" data-admin-count="pending">0</span></button>
+      <button class="admin-tab" type="button" data-admin-tab="changes_requested" aria-pressed="false">Changes asked <span class="count-pill" data-admin-count="changes_requested">0</span></button>
+      <button class="admin-tab" type="button" data-admin-tab="approved" aria-pressed="false">Approved <span class="count-pill" data-admin-count="approved">0</span></button>
+      <button class="admin-tab" type="button" data-admin-tab="rejected" aria-pressed="false">Rejected <span class="count-pill" data-admin-count="rejected">0</span></button>
+    </div>
+
+    <div class="admin-reports" id="adminReports" hidden></div>
+
+    <div class="admin-list" id="adminList"></div>
+  </dialog>
+
+  <!-- AI review log dialog: a separate window for the AI second pass -->
+  <dialog class="builder-dialog admin-dialog ai-reviews-dialog" id="aiReviewsDialog" aria-labelledby="aiReviewsTitle">
+    <button class="dialog-close" id="aiReviewsClose" type="button" aria-label="Close dialog">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>AI review log</span>
+    <h2 id="aiReviewsTitle">AI <em>reviews.</em></h2>
+    <p class="dialog-lead">Every submission that went through the AI second pass, newest first. The rule scores and the AI answer for each one are below. To change a decision, use the review queue.</p>
+
+    <div class="ai-reviews-summary" id="aiReviewsSummary" aria-live="polite"></div>
+
+    <div class="ai-reviews-filters" id="aiReviewsFilters" role="group" aria-label="Filter AI reviews"></div>
+
+    <div class="ai-reviews-list" id="aiReviewsList"></div>
+  </dialog>
+
+  <!-- Admin panel dialog -->
+  <dialog class="builder-dialog admin-dialog admin-panel-dialog" id="adminPanelDialog" aria-labelledby="adminPanelTitle">
+    <button class="dialog-close" id="adminPanelClose" type="button" aria-label="Close admin panel">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Admin panel</span>
+    <h2 id="adminPanelTitle">Run the <em>store.</em></h2>
+    <p class="dialog-lead">Everything a reviewer needs in one window: the store overview, the review queue, live listings, accounts, bug reports, engine settings, the AI check, and the action log.</p>
+
+    <div class="admin-tabs admin-panel-tabs" id="adminPanelTabs" role="group" aria-label="Admin panel sections">
+      <button class="admin-tab is-active" type="button" data-panel-tab="overview" aria-pressed="true">Overview</button>
+      <button class="admin-tab" type="button" data-panel-tab="listings" aria-pressed="false">Live listings <span class="count-pill" data-panel-count="live">0</span></button>
+      <button class="admin-tab" type="button" data-panel-tab="users" aria-pressed="false">Accounts <span class="count-pill" data-panel-count="users">0</span></button>
+      <button class="admin-tab" type="button" data-panel-tab="reports" aria-pressed="false">Bug reports <span class="count-pill" data-panel-count="reports">0</span></button>
+      <button class="admin-tab" type="button" data-panel-tab="settings" aria-pressed="false">Settings</button>
+      <button class="admin-tab" type="button" data-panel-tab="log" aria-pressed="false">Action log</button>
+    </div>
+
+    <div class="admin-panel-body" id="adminPanelBody" role="region" aria-label="Admin panel content" aria-live="polite"></div>
+  </dialog>
+
+  <!-- Edit live listing dialog (admin panel) -->
+  <dialog class="builder-dialog panel-edit-dialog" id="panelEditDialog" aria-labelledby="panelEditTitle">
+    <button class="dialog-close" id="panelEditClose" type="button" aria-label="Close edit listing">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Edit live listing</span>
+    <h2 id="panelEditTitle">Edit a <em>live listing.</em></h2>
+    <p class="dialog-lead">Changes to <strong id="panelEditName">this listing</strong> go live right away, and the builder gets a notice. You can change the name, category, pitch, link, and showcase files. Saved list entries and the ref stay the same.</p>
+    <form class="submit-form" id="panelListingForm" novalidate>
+      <p class="form-error-summary" id="panelListingError" role="alert" tabindex="-1" hidden></p>
+      <div class="field">
+        <label for="panelListingName">Extension name</label>
+        <input id="panelListingName" name="name" type="text" maxlength="40" required autocomplete="off" placeholder="e.g. Starry Night">
+      </div>
+      <div class="field">
+        <label for="panelListingCategory">Category</label>
+        <select id="panelListingCategory" name="category" required>
+          <option value="">Choose a category</option>
+          <option value="ai">AI</option>
+          <option value="productivity">Productivity</option>
+          <option value="finance">Finance</option>
+          <option value="design">Design</option>
+          <option value="music">Music</option>
+          <option value="lifestyle">Lifestyle</option>
+          <option value="developer">Developer</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="panelListingPitch">One-line pitch</label>
+        <input id="panelListingPitch" name="pitch" type="text" maxlength="90" required autocomplete="off" placeholder="What does it do, and who does it help?">
+      </div>
+      <div class="field">
+        <label for="panelListingLink">Public link or demo</label>
+        <input id="panelListingLink" name="link" type="url" maxlength="400" required autocomplete="off" placeholder="https://t.me/your_bot">
+      </div>
+      <div class="field field--media">
+        <label for="panelListingMediaInput">Showcase photos and videos <span class="optional">Optional</span></label>
+        <div class="media-picker">
+          <input class="sr-only" id="panelListingMediaInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm" multiple>
+          <label class="media-pick-btn" id="panelListingMediaPick" for="panelListingMediaInput">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
+            <span>Choose photos or videos</span>
+          </label>
+          <p class="field-hint" id="panelListingMediaNote"></p>
+        </div>
+        <div class="media-resume" id="panelMediaResume" hidden>
+          <p class="media-resume-title">Unfinished uploads</p>
+          <ul class="media-resume-list" id="panelMediaResumeList"></ul>
+        </div>
+        <ul class="media-progress-list" id="panelListingMediaProgress" aria-label="Upload progress" hidden></ul>
+        <ul class="media-list" id="panelListingMediaList" aria-label="Showcase files" aria-live="polite"></ul>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--primary" type="submit" id="panelListingSave"><span id="panelListingSaveLabel">Save changes</span> <span class="btn-icon" aria-hidden="true"><svg class="icon"><use href="#i-check"></use></svg></span></button>
+        <button class="btn btn--light" type="button" data-close-panel-edit>Cancel</button>
+      </div>
+      <p class="form-note">The listing page, the saved list of every user, and the store cards update at once. The stored security scan runs again with the new text.</p>
+    </form>
+  </dialog>
+
+  <!-- Restore backup dialog -->
+  <dialog class="builder-dialog panel-edit-dialog" id="panelRestoreDialog" aria-labelledby="panelRestoreTitle">
+    <button class="dialog-close" id="panelRestoreClose" type="button" aria-label="Close restore backup">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Restore backup</span>
+    <h2 id="panelRestoreTitle">Load a backup <em>into the store.</em></h2>
+    <p class="dialog-lead">This replaces the store data now on the server: accounts, live listings, submissions, saved lists, bug reports, notices, and the action log. It also restores the uploaded showcase files from the backup. The current database is kept in <code>data/backups/</code> first, so you can undo by loading that file.</p>
+    <p class="panel-facts-line" id="panelRestoreSummary"></p>
+    <p class="form-error-summary" id="panelRestoreError" role="alert" hidden></p>
+    <div class="form-actions">
+      <button class="btn btn--primary" type="button" id="panelRestoreConfirm" disabled>Restore backup</button>
+      <button class="btn btn--light" type="button" data-panel-restore-cancel>Cancel</button>
+    </div>
+    <p class="form-note">Only reviewers can restore a backup, and every restore is added to the action log. The reviewer who restores stays signed in, even when the file is older than their account. A backup archive (<code>.tar</code>) holds the database and every file from <code>data/media/</code>; an older <code>.json</code> backup holds the database only, and showcase files already in <code>data/media/</code> stay as they are.</p>
+  </dialog>
+  <input id="panelRestoreFile" type="file" accept=".tar,.json,application/x-tar,application/json" hidden>
+
+  <!-- Backup & sync dialog -->
+  <dialog class="builder-dialog backup-dialog" id="backupDialog" aria-labelledby="backupTitle">
+    <button class="dialog-close" id="backupClose" type="button" aria-label="Close backup and sync" data-close-backup>
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Backup &amp; sync</span>
+    <h2 id="backupTitle">Keep your setup on <em>every machine.</em></h2>
+    <p class="dialog-lead">Back up your theme, keyboard shortcuts, applied rules, saved extensions, and recent searches. Import the file on a new machine, or save the backup to your TeleForge account.</p>
+
+    <div class="backup-cloud" id="backupCloud" data-backup-cloud aria-live="polite"></div>
+
+    <section class="backup-section" aria-labelledby="backupIncludeTitle">
+      <div class="backup-section-head">
+        <h3 id="backupIncludeTitle">1. What to export</h3>
+        <span class="backup-section-lead">Cloud sync always saves all five sections.</span>
+      </div>
+      <ul class="backup-include-list">
+        <li class="backup-include-row">
+          <label class="backup-check"><input type="checkbox" data-backup-include="theme" checked><span class="backup-check-mark" aria-hidden="true"></span></label>
+          <span class="backup-include-icon" aria-hidden="true"><svg class="icon"><use href="#i-sun"></use></svg></span>
+          <span class="backup-include-copy"><strong>Theme</strong><small data-backup-summary="theme">Light theme</small></span>
+        </li>
+        <li class="backup-include-row">
+          <label class="backup-check"><input type="checkbox" data-backup-include="shortcuts" checked><span class="backup-check-mark" aria-hidden="true"></span></label>
+          <span class="backup-include-icon" aria-hidden="true"><svg class="icon"><use href="#i-terminal"></use></svg></span>
+          <span class="backup-include-copy"><strong>Keyboard shortcuts</strong><small data-backup-summary="shortcuts">6 active</small></span>
+        </li>
+        <li class="backup-include-row">
+          <label class="backup-check"><input type="checkbox" data-backup-include="rules" checked><span class="backup-check-mark" aria-hidden="true"></span></label>
+          <span class="backup-include-icon" aria-hidden="true"><svg class="icon"><use href="#i-list"></use></svg></span>
+          <span class="backup-include-copy"><strong>Rules</strong><small data-backup-summary="rules">No applied presets</small></span>
+        </li>
+        <li class="backup-include-row">
+          <label class="backup-check"><input type="checkbox" data-backup-include="extensions" checked><span class="backup-check-mark" aria-hidden="true"></span></label>
+          <span class="backup-include-icon" aria-hidden="true"><svg class="icon"><use href="#i-grid"></use></svg></span>
+          <span class="backup-include-copy"><strong>Saved extensions</strong><small data-backup-summary="extensions">0 saved</small></span>
+        </li>
+        <li class="backup-include-row">
+          <label class="backup-check"><input type="checkbox" data-backup-include="searches" checked><span class="backup-check-mark" aria-hidden="true"></span></label>
+          <span class="backup-include-icon" aria-hidden="true"><svg class="icon"><use href="#i-clock"></use></svg></span>
+          <span class="backup-include-copy"><strong>Recent searches</strong><small data-backup-summary="searches">None saved yet</small></span>
+        </li>
+      </ul>
+    </section>
+
+    <section class="backup-section" aria-labelledby="backupShortcutTitle">
+      <div class="backup-section-head">
+        <h3 id="backupShortcutTitle">Keyboard shortcuts</h3>
+        <button class="mini-link" type="button" data-shortcut-reset>Reset defaults</button>
+      </div>
+      <p class="backup-section-lead">Click a key field, then press the keys you want. Use Alt, Ctrl, or Cmd with a key. Backspace clears a shortcut. Shortcuts do not fire while you type or while a window is open.</p>
+      <ul class="shortcut-list" data-shortcut-list></ul>
+      <p class="shortcut-error" data-shortcut-error role="alert" hidden></p>
+    </section>
+
+    <section class="backup-section" aria-labelledby="backupExportTitle">
+      <h3 id="backupExportTitle">2. Export a backup file</h3>
+      <p class="backup-section-lead">Download a JSON file with the sections you picked. Keep it with your notes, or move it to another machine.</p>
+      <div class="backup-actions">
+        <button class="btn btn--primary" type="button" data-backup-download><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg><span>Download backup JSON</span></button>
+        <button class="btn btn--light" type="button" data-backup-copy><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>Copy JSON</span></button>
+      </div>
+    </section>
+
+    <section class="backup-section" aria-labelledby="backupImportTitle">
+      <h3 id="backupImportTitle">3. Import a backup</h3>
+      <p class="backup-section-lead">Choose a TeleForge backup file or paste the JSON. Check it first to see what will change.</p>
+      <div class="field backup-field">
+        <label class="field-label" for="backupText">Backup JSON</label>
+        <textarea id="backupText" data-backup-text rows="5" spellcheck="false" placeholder="Paste a TeleForge backup file here, or choose a file below."></textarea>
+      </div>
+      <div class="backup-actions">
+        <input class="sr-only" id="backupFile" data-backup-file type="file" accept=".json,application/json">
+        <label class="btn btn--light backup-file-btn" for="backupFile"><svg class="icon" aria-hidden="true"><use href="#i-grid"></use></svg><span>Choose backup file</span></label>
+        <button class="btn btn--light" type="button" data-backup-check><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg><span>Check backup</span></button>
+      </div>
+      <p class="field-error" data-backup-error role="alert" hidden></p>
+      <div class="backup-preview" data-backup-preview hidden></div>
+      <fieldset class="backup-modes" data-backup-modes hidden>
+        <legend>How to apply it</legend>
+        <label class="backup-mode"><input type="radio" name="backupMode" value="merge" data-backup-mode checked><span><strong>Merge</strong> keeps your current setup and adds what is in the backup. The backup wins for the theme, recent searches, and any shortcut it sets.</span></label>
+        <label class="backup-mode"><input type="radio" name="backupMode" value="replace" data-backup-mode><span><strong>Replace</strong> sets the theme, rules, saved extensions, and recent searches to exactly what the backup lists. Shortcuts reset to defaults, then take the keys in the backup. Sections missing from the backup stay as they are.</span></label>
+      </fieldset>
+      <div class="backup-actions">
+        <button class="btn btn--primary" type="button" data-backup-import disabled><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg><span>Import backup</span></button>
+      </div>
+    </section>
+
+    <p class="dialog-note">Backups hold only settings stored in this browser, your saved extension list, and your recent searches. They do not hold passwords, bot tokens, or messages. TeleForge presets are templates and do not change settings inside third-party bots.</p>
+    <p class="sr-only" data-backup-status role="status" aria-live="polite"></p>
+  </dialog>
+
+  <!-- Compatibility & status dialog -->
+  <dialog class="builder-dialog status-dialog" id="statusDialog" aria-labelledby="statusTitle">
+    <button class="dialog-close" id="statusClose" type="button" aria-label="Close service status" data-close-status>
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Compatibility &amp; status</span>
+    <h2 id="statusTitle">Is it Telegram or the <em>extension?</em></h2>
+    <p class="dialog-lead">See the support status for Telegram Web clients and desktop wrappers, plus live checks for the TeleForge API and the Telegram webhook.</p>
+
+    <div class="status-overall" data-status-overall role="status" aria-live="polite"></div>
+
+    <section class="status-section" aria-labelledby="statusLiveTitle">
+      <div class="status-section-head">
+        <div>
+          <h3 id="statusLiveTitle">Live checks</h3>
+          <p>Measured from this server. Uptime starts at its last restart.</p>
+        </div>
+        <button class="mini-link status-refresh" type="button" data-status-refresh><svg class="icon" aria-hidden="true"><use href="#i-loop"></use></svg><span>Check again</span></button>
+      </div>
+      <div class="status-live-grid" data-status-live></div>
+    </section>
+
+    <section class="status-section" aria-labelledby="statusHistoryTitle">
+      <div class="status-section-head">
+        <div>
+          <h3 id="statusHistoryTitle">Last 24 hours</h3>
+          <p>One bar per hour for the Telegram Bot API and the webhook, from the checks this server ran.</p>
+        </div>
+      </div>
+      <div class="status-history" data-status-history></div>
+    </section>
+
+    <section class="status-section" aria-labelledby="statusVerdictTitle">
+      <div class="status-section-head">
+        <div><h3 id="statusVerdictTitle">What this means</h3></div>
+      </div>
+      <div class="status-verdict" data-status-verdict></div>
+      <div class="status-actions" data-status-actions hidden>
+        <button class="btn btn--light status-setup-btn" type="button" data-open-setup><svg class="icon" aria-hidden="true"><use href="#i-bolt"></use></svg><span>Open setup wizard</span></button>
+      </div>
+    </section>
+
+    <p class="status-help">Still stuck? The troubleshooting hub has fixes for notifications, blocked pop-ups, and stale cache, plus a guided bug report. <button class="mini-link" type="button" data-open-troubleshoot><span>Open troubleshooting hub</span><svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></button></p>
+
+    <section class="status-section" aria-labelledby="statusWebTitle">
+      <div class="status-section-head">
+        <div>
+          <h3 id="statusWebTitle">Telegram Web clients</h3>
+          <p>From the newest release note for each built-in listing.</p>
+        </div>
+      </div>
+      <div class="status-client-grid" data-status-web></div>
+    </section>
+
+    <section class="status-section" aria-labelledby="statusDesktopTitle">
+      <div class="status-section-head">
+        <div>
+          <h3 id="statusDesktopTitle">Desktop wrappers</h3>
+          <p>Official app, browser wrappers, and other desktop shells.</p>
+        </div>
+      </div>
+      <div class="status-desktop-list" data-status-desktop></div>
+    </section>
+
+    <section class="status-section" aria-labelledby="statusWatchTitle">
+      <div class="status-section-head">
+        <div>
+          <h3 id="statusWatchTitle">Community listing watch</h3>
+          <p>Live community listings checked by a reviewer against Telegram clients.</p>
+        </div>
+      </div>
+      <div class="compat-watch" data-status-watch></div>
+    </section>
+
+    <p class="dialog-note status-note">Client support comes from the built-in release notes, which are sample data. Live checks show only this server and the Telegram Bot API. A green status does not prove that every extension works in every client. If one extension fails while Telegram and TeleForge are healthy, check that extension’s changelog and try again later.</p>
+  </dialog>
+
+  <!-- Troubleshooting hub dialog -->
+  <dialog class="builder-dialog troubleshoot-dialog" id="troubleshootDialog" aria-labelledby="troubleshootTitle">
+    <button class="dialog-close" id="troubleshootClose" type="button" aria-label="Close troubleshooting hub" data-close-troubleshoot>
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Troubleshooting hub</span>
+    <h2 id="troubleshootTitle">Fix it, or tell us <em>what broke.</em></h2>
+    <p class="dialog-lead">Start with a targeted fix for the most common problems. If it still fails, send a guided bug report. Browser and extension details are attached only if you choose.</p>
+
+    <div class="setup-tracks" role="tablist" aria-label="Troubleshooting sections">
+      <button class="setup-track is-active" type="button" id="fixTabFixes" role="tab" data-troubleshoot-tab="fixes" aria-selected="true" aria-controls="fixPanelFixes">
+        <span class="setup-track-icon" aria-hidden="true"><svg class="icon"><use href="#i-bolt"></use></svg></span>
+        <span class="setup-track-copy"><strong>Fixes</strong><small>Steps for common problems</small></span>
+      </button>
+      <button class="setup-track" type="button" id="fixTabFaq" role="tab" data-troubleshoot-tab="faq" aria-selected="false" aria-controls="fixPanelFaq" tabindex="-1">
+        <span class="setup-track-icon" aria-hidden="true"><svg class="icon"><use href="#i-list"></use></svg></span>
+        <span class="setup-track-copy"><strong>FAQ</strong><small>Short answers about how it works</small></span>
+      </button>
+      <button class="setup-track" type="button" id="fixTabReport" role="tab" data-troubleshoot-tab="report" aria-selected="false" aria-controls="fixPanelReport" tabindex="-1">
+        <span class="setup-track-icon" aria-hidden="true"><svg class="icon"><use href="#i-bell"></use></svg></span>
+        <span class="setup-track-copy"><strong>Report a bug</strong><small>Guided form, optional details</small></span>
+      </button>
+    </div>
+
+    <section class="fix-panel setup-panel" id="fixPanelFixes" data-troubleshoot-panel="fixes" role="tabpanel" aria-labelledby="fixTabFixes">
+      <p class="fix-intro">Pick the problem that fits best. Each fix lists short steps and a check you can run here. These checks read this browser only. They do not change Telegram or other sites.</p>
+      <div class="fix-list" data-fix-list></div>
+      <p class="fix-note"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg><span>TeleForge cannot change notification or pop-up settings for Telegram. These fixes help you find which blocker is in the way. If nothing helps, use <strong>Report this issue</strong> on the fix card.</span></p>
+    </section>
+
+    <section class="fix-panel" id="fixPanelFaq" data-troubleshoot-panel="faq" role="tabpanel" aria-labelledby="fixTabFaq" hidden>
+      <div class="faq-search-row">
+        <div class="faq-search">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+          <input id="faqSearch" type="search" autocomplete="off" spellcheck="false" placeholder="Search questions and answers" data-faq-search aria-label="Search frequently asked questions">
+          <button class="faq-search-reset" type="button" data-faq-reset hidden><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg><span>Reset</span></button>
+        </div>
+        <p class="faq-count" data-faq-count role="status" aria-live="polite"></p>
+      </div>
+      <div class="faq-list" data-faq-list></div>
+      <div class="faq-empty" data-faq-empty hidden>
+        <strong>No questions match your search</strong>
+        <p>Try another word, or show every question again.</p>
+        <button class="btn btn--light setup-btn" type="button" data-faq-reset>Show all questions</button>
+      </div>
+      <p class="fix-note"><svg class="icon" aria-hidden="true"><use href="#i-bell"></use></svg><span>Question not here? Open the <strong>Report a bug</strong> tab. The form asks a few short questions and lets you attach browser details only if you choose.</span></p>
+    </section>
+
+    <section class="fix-panel" id="fixPanelReport" data-troubleshoot-panel="report" role="tabpanel" aria-labelledby="fixTabReport" hidden>
+      <p class="report-static-note" data-report-static-note hidden>This copy has no TeleForge server, so the report cannot be sent here. Fill in the form and copy the report text, then send it to <a href="mailto:hello@teleforge.com">hello@teleforge.com</a>.</p>
+      <form class="report-form" id="reportForm" novalidate>
+        <p class="form-error-summary" data-report-error role="alert" tabindex="-1" hidden></p>
+
+        <div class="report-grid">
+          <div class="field">
+            <label class="field-label" for="reportCategory">1. What kind of problem is it?</label>
+            <select id="reportCategory" data-report-category required>
+              <option value="">Choose a problem</option>
+              <option value="notifications">Notifications do not arrive</option>
+              <option value="popups">Pop-up or new tab is blocked</option>
+              <option value="cache">Old page, old settings, or stale errors</option>
+              <option value="bot-reply">Bot does not reply in Telegram</option>
+              <option value="client-wrapper">Extension fails in one client or wrapper</option>
+              <option value="account">Sign-in, saved list, or account problem</option>
+              <option value="other">Something else</option>
+            </select>
+            <p class="field-hint">Choose the closest match. Each fix card has its own report button that fills this in.</p>
+            <p class="field-error" data-report-field-error="category" hidden></p>
+          </div>
+          <div class="field">
+            <label class="field-label" for="reportExtension">2. Which extension has the problem?</label>
+            <select id="reportExtension" data-report-extension>
+              <option value="">Not about one extension</option>
+            </select>
+            <p class="field-hint">Optional. If you pick a listing, its current version is added to the optional details.</p>
+          </div>
+        </div>
+
+        <div class="field report-field">
+          <label class="field-label" for="reportWhat">3. What happened?</label>
+          <textarea id="reportWhat" data-report-what rows="4" maxlength="1500" required placeholder="Example: I pressed Add, the button changed to Added, but no new tab opened and the bot never sent a message."></textarea>
+          <div class="report-field-foot">
+            <p class="field-hint">Use at least 20 characters. Say what you did and what you saw. Do not paste passwords, bot tokens, or private messages.</p>
+            <span class="report-count" data-report-what-count>0 / 1500</span>
+          </div>
+          <p class="field-error" data-report-field-error="whatHappened" hidden></p>
+        </div>
+
+        <div class="field report-field">
+          <label class="field-label" for="reportSteps">4. Steps to reproduce</label>
+          <textarea id="reportSteps" data-report-steps rows="3" maxlength="1000" placeholder="Optional. For example: 1. Open the Polaris page. 2. Press Add. 3. Nothing opens."></textarea>
+        </div>
+
+        <fieldset class="report-tried">
+          <legend>Fixes you already tried</legend>
+          <div class="report-tried-list" data-report-tried-list></div>
+        </fieldset>
+
+        <div class="field report-field">
+          <label class="field-label" for="reportEmail">5. Contact email</label>
+          <input id="reportEmail" data-report-email type="email" maxlength="160" autocomplete="email" inputmode="email" placeholder="you@example.com">
+          <p class="field-hint">Optional. Use it only if you want a reply. Signed-in reports are linked to your account.</p>
+          <p class="field-error" data-report-field-error="email" hidden></p>
+        </div>
+
+        <div class="report-meta">
+          <label class="report-meta-toggle">
+            <input type="checkbox" id="reportMeta" data-report-meta>
+            <span class="report-meta-check" aria-hidden="true"></span>
+            <span class="report-meta-toggle-copy"><strong>Attach browser and extension details (optional)</strong><small>Off by default. When on, the server stores only the items shown below. Nothing is attached while this box is off.</small></span>
+          </label>
+          <div class="report-meta-preview" data-report-meta-preview data-attached="false" aria-live="polite"></div>
+        </div>
+
+        <div class="report-actions">
+          <button class="btn btn--primary report-submit" type="submit" data-report-submit><svg class="icon" aria-hidden="true"><use href="#i-send"></use></svg><span>Send bug report</span></button>
+          <button class="btn btn--light" type="button" data-report-reset>Clear form</button>
+        </div>
+
+        <div class="report-fallback" data-report-fallback hidden>
+          <strong data-report-fallback-title>The report was not sent</strong>
+          <p data-report-fallback-note></p>
+          <div class="report-actions">
+            <button class="btn btn--light" type="button" data-report-copy><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>Copy report text</span></button>
+            <a class="btn btn--light" data-report-mailto href="mailto:hello@teleforge.com">Email the team</a>
+          </div>
+        </div>
+        <p class="dialog-note">Bug reports go to the TeleForge review queue on this server. They do not create a public post and do not change your saved list.</p>
+      </form>
+
+      <div class="report-done" data-report-done tabindex="-1" hidden>
+        <span class="report-done-icon" aria-hidden="true"><svg class="icon"><use href="#i-check"></use></svg></span>
+        <h3>Report sent</h3>
+        <p>Your bug report is in the review queue. Keep this reference:</p>
+        <p class="report-done-ref" data-report-done-ref></p>
+        <dl class="report-done-receipt" data-report-done-receipt></dl>
+        <div class="report-actions">
+          <button class="btn btn--light" type="button" data-report-copy-ref><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>Copy reference</span></button>
+          <button class="btn btn--primary" type="button" data-report-new>Send another report</button>
+        </div>
+      </div>
+      <p class="sr-only" data-report-status role="status" aria-live="polite"></p>
+    </section>
+  </dialog>
+
+  <!-- Notifications dialog -->
+  <dialog class="builder-dialog notify-dialog" id="notificationsDialog" aria-labelledby="notificationsTitle">
+    <button class="dialog-close" id="notificationsClose" type="button" aria-label="Close notifications" data-close-notifications>
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Updates</span>
+    <h2 id="notificationsTitle">Your <em>notifications.</em></h2>
+    <p class="dialog-lead" id="notifyLead">Actions on your account, saved extensions, and listings show here.</p>
+    <div class="notify-toolbar">
+      <span class="notify-count" id="notifyCount" role="status">Loading…</span>
+      <button class="mini-link notify-readall" type="button" id="notifyReadAll" data-notify-readall hidden>Mark all as read</button>
+    </div>
+    <ul class="notify-list" id="notifyList"></ul>
+    <p class="dialog-note">Notifications stay with your account on this server. Opening this window does not mark them as read.</p>
+  </dialog>
+
+  <!-- Install safety dialog -->
+  <dialog class="builder-dialog safety-dialog" id="installSafetyDialog" aria-labelledby="safetyTitle">
+    <button class="dialog-close" id="safetyClose" type="button" aria-label="Close install check" data-close-safety>
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Install safety check</span>
+    <h2 id="safetyTitle">Before you open <em>Telegram.</em></h2>
+    <p class="dialog-lead" id="safetyLead"></p>
+    <div class="safety-body" id="safetyBody"></div>
+    <p class="safety-error" id="safetyError" role="alert" hidden></p>
+    <div class="safety-actions">
+      <button class="btn btn--primary" id="safetyConfirm" type="button"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg><span>Open Telegram</span></button>
+      <button class="btn btn--light" type="button" data-close-safety>Cancel</button>
+    </div>
+    <p class="dialog-note">TeleForge never asks for your Telegram login code or two-step password. A Telegram bot never needs them either. If a chat asks, close it.</p>
+  </dialog>
+
+  <!-- Builder test in Telegram dialog -->
+  <dialog class="builder-dialog testkit-dialog" id="builderTestDialog" aria-labelledby="testkitTitle">
+    <button class="dialog-close" id="builderTestClose" type="button" aria-label="Close test in Telegram" data-close-builder-test>
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Test in Telegram</span>
+    <h2 id="testkitTitle">Test it inside <em>Telegram.</em></h2>
+    <p class="dialog-lead">Eight real ways to try your extension in Telegram, plus a short checklist that saves with your submission. TeleForge builds the links from your listing link and lists the steps. TeleForge cannot run these tests for you or see the result.</p>
+
+    <div class="testkit-linkbox">
+      <label class="field-label" for="builderTestLink">Your test link</label>
+      <div class="testkit-linkrow">
+        <input id="builderTestLink" type="url" autocomplete="off" spellcheck="false" placeholder="https://t.me/your_bot" aria-describedby="builderTestLinkState">
+        <button class="btn btn--light testkit-copy" type="button" data-builder-test-copy><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>Copy</span></button>
+      </div>
+      <p class="testkit-subject" id="builderTestSubject" hidden></p>
+      <div class="testkit-state" id="builderTestLinkState" role="status" aria-live="polite"></div>
+      <div class="testkit-topactions" id="builderTestTopActions"></div>
+    </div>
+
+    <section class="testcheck" aria-labelledby="testcheckTitle">
+      <div class="testkit-head testcheck-head">
+        <h3 id="testcheckTitle">Test checklist</h3>
+        <span class="testkit-progress" id="builderChecklistProgress" role="status" aria-live="polite"></span>
+      </div>
+      <p class="testcheck-lead">Tick each check after you try it. Your ticks save with your submission, so the reviewer can see what you tested.</p>
+      <ul class="testcheck-list" id="builderChecklist" aria-label="Test checklist"></ul>
+      <p class="testcheck-save" id="builderChecklistSave" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="testcheck" aria-labelledby="testclientsTitle">
+      <div class="testkit-head testcheck-head">
+        <h3 id="testclientsTitle">Telegram clients you tested on</h3>
+        <span class="testkit-progress" id="builderClientsProgress" role="status" aria-live="polite"></span>
+      </div>
+      <p class="testcheck-lead">Tick each Telegram app you tried your extension in. Reviewers see this coverage in the review queue, so they know which apps you covered and which you did not.</p>
+      <ul class="testcheck-list" id="builderClients" aria-label="Telegram clients tested"></ul>
+      <p class="testcheck-save" id="builderClientsSave" role="status" aria-live="polite"></p>
+    </section>
+
+    <div class="testkit-head">
+      <h3>The methods</h3>
+      <span class="testkit-progress" id="builderTestProgress" role="status" aria-live="polite"></span>
+    </div>
+    <div class="testkit-list" id="builderTestMethodList"></div>
+    <p class="testcheck-save" id="builderMethodsSave" role="status" aria-live="polite"></p>
+    <p class="dialog-note">Your ticks save with your submission when you open this window from the builder form or from My extensions, so the reviewer can see which tests you ran and which Telegram clients you covered. A reviewer still checks your submission as usual. Never share your Telegram login code or bot token with anyone.</p>
+  </dialog>
+
+  <!-- Performance and footprint dialog -->
+  <dialog class="builder-dialog footprint-dialog" id="footprintDialog" aria-labelledby="footprintTitle">
+    <button class="dialog-close" id="footprintClose" type="button" aria-label="Close performance window">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Performance &amp; footprint</span>
+    <h2 id="footprintTitle">How heavy is this <em>page?</em></h2>
+    <p class="dialog-lead">Real numbers from this browser, measured live. Browsers do not let a website read the CPU, memory, or battery use of another tab, a Telegram bot, or a Mini App inside Telegram, so TeleForge does not invent them.</p>
+
+    <section class="fp-section" aria-labelledby="fpLiveTitle">
+      <div class="fp-section-head">
+        <div><h3 id="fpLiveTitle">This page right now</h3><p>Sampled for 2 seconds when you open this window.</p></div>
+        <button class="mini-link fp-measure" type="button" data-footprint-measure><svg class="icon" aria-hidden="true"><use href="#i-loop"></use></svg><span>Measure again</span></button>
+      </div>
+      <div class="fp-live" id="footprintLive" role="status" aria-live="polite"></div>
+      <p class="fp-note">CPU is shown as main-thread stalls and frame rate while the page is sampled. Battery is the state of your device, not a use figure.</p>
+    </section>
+
+    <section class="fp-section" aria-labelledby="fpBenchTitle">
+      <div class="fp-section-head">
+        <div><h3 id="fpBenchTitle">Demo benchmark</h3><p>How long this browser takes to build each built-in listing’s demo panel, and how many page elements it adds.</p></div>
+        <button class="mini-link fp-measure" type="button" data-footprint-run><svg class="icon" aria-hidden="true"><use href="#i-bolt"></use></svg><span>Run for all 12 listings</span></button>
+      </div>
+      <div class="fp-bench" id="footprintBench" role="status" aria-live="polite"></div>
+      <p class="fp-note">The benchmark is real work on this page with sample demo content. It is not a test inside Telegram. Lower build time and fewer elements are lighter.</p>
+    </section>
+
+    <section class="fp-section" aria-labelledby="fpTipsTitle">
+      <div class="fp-section-head"><div><h3 id="fpTipsTitle">Tips for a snappy browser</h3></div></div>
+      <ul class="fp-tips">
+        <li><strong>Keep one Telegram Web tab open.</strong> Each tab keeps its own copy of chats and media in memory. Close the extra tabs you do not use.</li>
+        <li><strong>Find the heavy tab.</strong> Open the browser task manager (Shift+Esc in Chrome or Edge) and sort by memory or CPU. The tab at the top is the one to reload or close.</li>
+        <li><strong>Reload long-running tabs.</strong> Telegram Web can hold memory for days. A reload gives it back.</li>
+        <li><strong>Remove extensions you no longer use.</strong> Every bot and Mini App you keep adds work. Remove unused listings in My extensions and stop their bots.</li>
+        <li><strong>Limit video and GIF autoplay.</strong> Open chats with lots of media use more CPU and battery. Mute or leave big channels when you are not watching.</li>
+        <li><strong>Close Mini Apps when you finish.</strong> A Mini App runs in its own window. Close it so it stops using CPU and battery.</li>
+        <li><strong>Plug in or dim the screen for long sessions.</strong> Calls, uploads, and many open chats use more battery. Lower the brightness or keep the charger connected.</li>
+        <li><strong>Use battery saver on phones.</strong> Android and iOS battery saver slows background work. It helps when you only need to read messages.</li>
+      </ul>
+    </section>
+
+    <p class="dialog-note">This window never uploads your numbers. The demo benchmark stays on this device and is kept in this browser only.</p>
+  </dialog>
+
+  <!-- Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite">
+    <span class="toast-icon" aria-hidden="true"><svg class="icon"><use href="#i-check"></use></svg></span>
+    <span id="toastText"></span>
+  </div>
+
+</body>
+</html>

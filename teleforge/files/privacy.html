@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="How TeleForge collects, uses, and protects your data: accounts, cookies, uploads, submissions, bug reports, and your choices.">
+  <meta name="theme-color" content="#f6f8fb">
+  <meta name="color-scheme" content="light dark">
+  <link rel="canonical" href="https://teleforge.com/privacy.html">
+  <title>Privacy policy — TeleForge</title>
+  <link rel="icon" href="favicon.svg?v=5" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="legal.css?v=1">
+</head>
+<body>
+  <header class="legal-header">
+    <a class="legal-brand" href="./">tele<span>forge</span></a>
+    <a class="legal-back" href="./">Back to the store</a>
+  </header>
+
+  <main class="legal-page">
+    <p class="legal-kicker">Legal</p>
+    <h1>Privacy policy</h1>
+    <p class="legal-updated">Last updated: 25 December 2026</p>
+
+    <p class="legal-intro">This policy explains what TeleForge collects when you visit the store, make an account, submit a listing, or report a bug. It also explains what stays in your browser and what you can ask us to change or delete.</p>
+
+    <nav class="legal-toc" aria-label="On this page">
+      <h2>On this page</h2>
+      <ol>
+        <li><a href="#who">Who runs TeleForge</a></li>
+        <li><a href="#collect">What we collect</a></li>
+        <li><a href="#browser">Cookies and browser storage</a></li>
+        <li><a href="#use">How we use data</a></li>
+        <li><a href="#share">Who we share data with</a></li>
+        <li><a href="#keep">How long we keep data</a></li>
+        <li><a href="#rights">Your choices and rights</a></li>
+        <li><a href="#security">How we protect data</a></li>
+        <li><a href="#children">Children</a></li>
+        <li><a href="#changes">Changes to this policy</a></li>
+        <li><a href="#contact">Contact</a></li>
+      </ol>
+    </nav>
+
+    <h2 id="who">1. Who runs TeleForge</h2>
+    <p>TeleForge is an independent storefront for Telegram bots, mini apps, and extensions. It is not run by Telegram and is not affiliated with Telegram Messenger LLP. The operator of this site ("we", "us") decides how the data described here is used. For privacy questions, write to <a href="mailto:hello@teleforge.com">hello@teleforge.com</a>.</p>
+
+    <h2 id="collect">2. What we collect</h2>
+    <p>We collect only the data that the store needs to work:</p>
+    <ul>
+      <li><strong>Account data.</strong> Your email address, your name if you give one, and your role (member or reviewer). We store a salted scrypt hash of your password, never the password itself. New accounts also get a one-time email verification record, and password reset records expire after 30 minutes.</li>
+      <li><strong>Sign-in sessions.</strong> When you sign in, the server stores a session row with the device name from your browser's user agent (for example "Chrome on macOS"), the place taken from the network location headers that our host sends with the request, the time zone your browser sends, the sign-in time, and the last activity time. The session expires after 30 days. We do not store your IP address in the database. We use it in memory for rate limits and abuse protection.</li>
+      <li><strong>Saved list and cloud settings backup.</strong> The extensions you save and, if you press <strong>Save to cloud</strong>, a copy of the settings backup from your browser. A backup holds your theme, keyboard shortcuts, applied presets, saved extension list, and recent searches. It does not hold passwords, bot tokens, or messages.</li>
+      <li><strong>Builder submissions.</strong> The listing name, pitch, category, "Works in" choices, links, showcase photos or videos you upload, and the test ticks you save with the submission. Reviewed listings also keep the latest review note, the reviewer email, and the automatic review report.</li>
+      <li><strong>Bug reports.</strong> The text you type, the page or listing it relates to, and the optional browser details you choose to attach before you press send.</li>
+      <li><strong>Usage counters.</strong> Counts of detail views, Add presses, and Telegram connects for each live community listing, kept per day. These are browser pings. They do not need an account and are not linked to your identity.</li>
+      <li><strong>Telegram link data.</strong> If you connect Telegram through the store bot or the Mini App, we store the Telegram account ID, the Telegram username and display name that Telegram sends, and which extensions you connected. Telegram sends this data to the server as part of the bot or Mini App flow.</li>
+      <li><strong>Reviewer records.</strong> When a reviewer makes a decision, changes a setting, or invites another reviewer, the store keeps an action log entry with the reviewer's email and the action. Reviewer invite links are stored as token hashes.</li>
+      <li><strong>Email.</strong> When the site's mail settings are on, we send email for sign-up verification, password reset, review decisions, reviewer invites, and reviewer notices about listings removed with a deleted account. Your email address and the message are passed to the mail service the operator configures.</li>
+    </ul>
+
+    <h2 id="browser">3. Cookies and browser storage</h2>
+    <p><strong>Cookies.</strong> The only cookie the store sets is the sign-in session cookie, <code>ts_session</code>. It holds an opaque session token, lasts up to 30 days, and is sent only to this site. It is <code>HttpOnly</code> (page scripts cannot read it), <code>SameSite=Lax</code>, and marked <code>Secure</code> when the site runs over HTTPS. There are no advertising or tracking cookies.</p>
+    <p><strong>Browser storage.</strong> Some features keep data in your browser only: the <code>telestore:*</code> localStorage keys (theme, saved list for guests, recent searches and their on/off switch, keyboard shortcuts, applied presets, builder drafts and test ticks, benchmark timings, and interface choices) and the <code>telestore-uploads</code> IndexedDB store for unfinished uploads. This data stays on your device. It leaves your browser only when you send it to the server, for example when you sign in, press <strong>Save to cloud</strong>, send a submission, or send a bug report. You can remove it at any time by clearing site data in your browser.</p>
+
+    <h2 id="use">4. How we use data</h2>
+    <ul>
+      <li>Create and protect your account, sign you in, and keep your saved list in step across your devices.</li>
+      <li>Review builder submissions, publish listings, and show the store.</li>
+      <li>Answer bug reports and fix problems.</li>
+      <li>Send email you asked for or that belongs to your account and submissions.</li>
+      <li>Show usage counts to builders for their own live listings.</li>
+      <li>Limit abuse, rate-limit requests, and meet legal duties.</li>
+    </ul>
+    <p>We do not sell your personal data. We do not show ads and we do not use your data to build a profile for ads.</p>
+
+    <h2 id="share">5. Who we share data with</h2>
+    <p>We share data only with the services that make the store work, and only as needed:</p>
+    <ul>
+      <li><strong>Hosting and server logs.</strong> The site runs on a server chosen by the operator. The server writes console logs (for example errors and failed mail sends) that the hosting provider may keep. Its network may also see your IP address and the pages you request, as any web server does.</li>
+      <li><strong>Mail service.</strong> When email is on, the operator's SMTP provider sends and routes the messages described above.</li>
+      <li><strong>Telegram.</strong> When you open a listing link or use the bot or Mini App, Telegram and the builder's bot receive your Telegram account data and the start code. Telegram's own privacy policy applies to that.</li>
+      <li><strong>Google Fonts.</strong> The store page and the legal pages load their font files from Google Fonts, so Google sees your IP address when the page loads the fonts.</li>
+      <li><strong>Optional AI review.</strong> The operator can turn on an optional AI second check for listing text before a person reviews a submission. When it is on, listing text (name, pitch, links, categories, and declared permissions) is sent to Google Gemini or to another OpenAI-compatible service that the operator configured. It does not send your email address, password, or session token. The operator's setting decides whether this check is on.</li>
+    </ul>
+    <p>We may also share data when the law requires it, or to protect the store and its users from fraud or abuse.</p>
+
+    <h2 id="keep">6. How long we keep data</h2>
+    <ul>
+      <li><strong>Account and saved list:</strong> until you delete your account.</li>
+      <li><strong>Submissions and live listings:</strong> until you withdraw them or delete your account. Deleting your account removes your submissions, and any live listings made from them leave the store. Showcase files you uploaded can stay on the server disk until the operator removes them, so ask us if you want them deleted sooner.</li>
+      <li><strong>Sessions:</strong> 30 days, or until you sign out or delete the account.</li>
+      <li><strong>Cloud backup:</strong> until you replace it, delete your account, or the operator removes it.</li>
+      <li><strong>Bug reports:</strong> until they are dealt with or the operator removes them, or your account is deleted.</li>
+      <li><strong>Usage counters:</strong> daily counts, with buckets older than 35 days rolled into totals for live listings.</li>
+      <li><strong>Server backups:</strong> the server keeps the newest 20 copies of its database file and 20 snapshots of uploaded media, rolling over time. Data removed from the live store can remain in these copies until they roll off.</li>
+      <li><strong>Action log and notifications:</strong> the newest 200 reviewer actions and the newest 100 notices per account.</li>
+    </ul>
+
+    <h2 id="rights">7. Your choices and rights</h2>
+    <ul>
+      <li><strong>Delete your account.</strong> Open the account window, choose <strong>Delete account</strong>, and confirm with your password. This removes your account, sessions, saved list, cloud backup, submissions, notifications, and bug reports from the live store, and takes down listings made from your submissions. The server keeps at least one reviewer account.</li>
+      <li><strong>Change your password.</strong> Open the account window and change it. This signs out your other devices.</li>
+      <li><strong>Sign out devices.</strong> Open <strong>Signed-in devices</strong> in the account window to end one session or all other sessions.</li>
+      <li><strong>Ask us for a copy, a correction, or a deletion.</strong> Write to <a href="mailto:hello@teleforge.com">hello@teleforge.com</a> from the email address on the account. We may need to confirm that the account is yours before we act.</li>
+      <li><strong>Object or complain.</strong> Tell us if you think we misuse your data. You can also contact the data protection authority in your country.</li>
+    </ul>
+    <p>These rights do not all have the same name in every country. We apply the same requests in the same way wherever you live.</p>
+
+    <h2 id="security">8. How we protect data</h2>
+    <p>Passwords are stored as salted scrypt hashes. Session and reset tokens are stored as hashes. The session cookie is HttpOnly and SameSite=Lax, and the operator marks it Secure when the site runs over HTTPS. The server sends a strict Content Security Policy, rate-limits sign-in, password reset, and other actions, and keeps uploaded files private until a listing is live. No system is perfect, so keep your password private and tell us at once if you think someone else has used your account.</p>
+
+    <h2 id="children">9. Children</h2>
+    <p>TeleForge is not directed to children. Do not make an account or send a submission if you are too young to agree to these rules in your country. If you think a child has given us personal data, write to us and we will remove it.</p>
+
+    <h2 id="changes">10. Changes to this policy</h2>
+    <p>We may change this policy when the store or the law changes. The date at the top shows the newest version. If a change matters, we will put a note on the site or in the account notices before it takes effect.</p>
+
+    <div class="legal-contact">
+      <h2 id="contact">11. Contact</h2>
+      <p>Email: <a href="mailto:hello@teleforge.com">hello@teleforge.com</a></p>
+      <p>Write in any language you use on the site. We answer privacy requests as fast as we can, and within one month at the latest.</p>
+    </div>
+  </main>
+
+  <footer class="legal-footer">
+    <nav aria-label="Legal">
+      <a href="terms.html">Terms of use</a>
+      <a href="privacy.html" aria-current="page">Privacy policy</a>
+      <a href="mailto:hello@teleforge.com">hello@teleforge.com</a>
+    </nav>
+    <p>© 2026 TeleForge. Independent project · Not affiliated with Telegram Messenger LLP.</p>
+  </footer>
+</body>
+</html>
