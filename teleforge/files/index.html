@@ -27,6 +27,9 @@
   <link id="fontStylesheet" rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600;700;800&display=swap">
   <script>
     (function () {
+      var bootRoot = document.documentElement;
+      bootRoot.classList.add("is-booting");
+      window.setTimeout(function () { bootRoot.classList.remove("is-booting"); }, 9000);
       var fontLink = document.getElementById("fontStylesheet");
       if (fontLink) {
         var useFonts = function () {
@@ -50,11 +53,14 @@
   <link rel="icon" href="favicon.svg?v=5" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=4">
   <noscript><link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="styles.css?v=95">
-  <script defer src="app.js?v=16"></script>
-  <script defer src="features.js?v=107"></script>
+  <link rel="stylesheet" href="styles.css?v=101">
+  <script defer src="app.js?v=17"></script>
+  <script defer src="features.js?v=109"></script>
 </head>
 <body id="top">
+
+  <!-- Page loading bar: hides when the first load finishes or after the fallback timer -->
+  <div class="boot-bar" id="bootBar" aria-hidden="true"><span></span></div>
 
   <noscript>
     <div class="noscript-note">TeleForge needs JavaScript to browse extensions, save them, and send submissions. Turn on JavaScript, then reload this page.</div>
@@ -158,6 +164,9 @@
         </button>
       </div>
     </div>
+
+    <!-- Scroll progress along the header edge -->
+    <span class="scroll-progress" id="scrollProgress" aria-hidden="true"></span>
 
     <!-- Site-wide outage banner: filled in by renderOutageBanner in features.js -->
     <section class="outage-banner" id="outageBanner" role="status" aria-live="polite" aria-label="Service alert" data-tone="bad" hidden>
@@ -378,12 +387,19 @@
 
         <div class="live-strip" id="liveStrip" aria-label="Recent store activity, sample feed">
           <span class="live-badge"><span class="live-dot" aria-hidden="true"></span>Live</span>
-          <p class="live-event" id="liveEvent"></p>
+          <p class="live-event" id="liveEvent"><span class="skeleton skeleton-live" aria-hidden="true"></span></p>
           <span class="live-tag" id="liveTag">Sample feed</span>
         </div>
 
         <div class="filter-row" id="categories">
-          <div class="chips" id="categoryChips" role="group" aria-label="Filter by category"></div>
+          <div class="chips" id="categoryChips" role="group" aria-label="Filter by category">
+            <span class="skeleton skeleton-chip" aria-hidden="true"></span>
+            <span class="skeleton skeleton-chip" aria-hidden="true"></span>
+            <span class="skeleton skeleton-chip" aria-hidden="true"></span>
+            <span class="skeleton skeleton-chip" aria-hidden="true"></span>
+            <span class="skeleton skeleton-chip" aria-hidden="true"></span>
+            <span class="skeleton skeleton-chip" aria-hidden="true"></span>
+          </div>
           <div class="filter-meta">
             <span id="resultCount" aria-live="polite">12 extensions</span>
             <button id="clearFilters" type="button" hidden>Reset</button>
@@ -477,10 +493,57 @@
             <input id="presetSearch" type="search" autocomplete="off" spellcheck="false" placeholder="Search presets, use cases, or extensions" data-preset-search>
             <button class="presets-reset" type="button" data-preset-reset hidden><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg><span>Reset</span></button>
           </div>
-          <div class="preset-filters" id="presetFilters" role="group" aria-label="Filter presets by use case"></div>
+          <div class="preset-filters" id="presetFilters" role="group" aria-label="Filter presets by use case">
+            <span class="skeleton skeleton-chip skeleton-chip--sm" aria-hidden="true"></span>
+            <span class="skeleton skeleton-chip skeleton-chip--sm" aria-hidden="true"></span>
+            <span class="skeleton skeleton-chip skeleton-chip--sm" aria-hidden="true"></span>
+            <span class="skeleton skeleton-chip skeleton-chip--sm" aria-hidden="true"></span>
+            <span class="skeleton skeleton-chip skeleton-chip--sm" aria-hidden="true"></span>
+            <span class="skeleton skeleton-chip skeleton-chip--sm" aria-hidden="true"></span>
+          </div>
         </div>
-        <p class="presets-count" data-preset-count role="status" aria-live="polite">Showing 10 of 10 presets</p>
-        <div class="preset-grid" id="presetGrid"></div>
+        <p class="presets-count" data-preset-count role="status" aria-live="polite">Loading presets…</p>
+        <div class="preset-grid" id="presetGrid" aria-busy="true">
+          <article class="preset-card preset-card--skeleton" aria-hidden="true">
+            <div class="preset-card-top">
+              <span class="skeleton skeleton-tile skeleton-tile--sm"></span>
+              <div class="preset-card-heading">
+                <span class="skeleton skeleton-pill skeleton-pill--sm"></span>
+                <span class="skeleton skeleton-title skeleton-title--sm"></span>
+              </div>
+            </div>
+            <span class="skeleton skeleton-text"></span>
+            <span class="skeleton skeleton-text skeleton-text--short"></span>
+            <div class="preset-exts">
+              <span class="skeleton skeleton-pill skeleton-pill--sm"></span>
+              <span class="skeleton skeleton-pill skeleton-pill--sm"></span>
+            </div>
+            <div class="preset-actions preset-actions--skeleton">
+              <span class="skeleton skeleton-btn"></span>
+              <span class="skeleton skeleton-btn"></span>
+            </div>
+          </article>
+          <article class="preset-card preset-card--skeleton" aria-hidden="true">
+            <div class="preset-card-top">
+              <span class="skeleton skeleton-tile skeleton-tile--sm"></span>
+              <div class="preset-card-heading">
+                <span class="skeleton skeleton-pill skeleton-pill--sm"></span>
+                <span class="skeleton skeleton-title skeleton-title--sm"></span>
+              </div>
+            </div>
+            <span class="skeleton skeleton-text"></span>
+            <span class="skeleton skeleton-text skeleton-text--short"></span>
+            <div class="preset-exts">
+              <span class="skeleton skeleton-pill skeleton-pill--sm"></span>
+              <span class="skeleton skeleton-pill skeleton-pill--sm"></span>
+            </div>
+            <div class="preset-actions preset-actions--skeleton">
+              <span class="skeleton skeleton-btn"></span>
+              <span class="skeleton skeleton-btn"></span>
+            </div>
+          </article>
+          <p class="sr-only" role="status">Loading presets…</p>
+        </div>
         <div class="preset-empty" data-preset-empty hidden>
           <span class="preset-empty-icon" aria-hidden="true"><svg class="icon"><use href="#i-search"></use></svg></span>
           <strong>No presets match your search</strong>

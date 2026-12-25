@@ -1141,6 +1141,7 @@ function renderPresets() {
   const grid = $("#presetGrid");
   if (!grid) return;
   grid.innerHTML = PRESETS.map(presetCardHTML).join("");
+  grid.removeAttribute("aria-busy");
   const summary = $("#presetSummaryTitle");
   if (summary) summary.textContent = `${PRESETS.length} presets`;
   renderPresetFilters();
@@ -1163,6 +1164,18 @@ function preparePresetData() {
     appliedPresets = loadAppliedPresets();
     renderPresets();
     renderLibrary();
+  }).catch((error) => {
+    /* If the preset data cannot load, replace the skeletons so the section does not look stuck. */
+    const grid = $("#presetGrid");
+    const filters = $("#presetFilters");
+    if (grid) {
+      grid.innerHTML = `<div class="preset-empty presets-failed"><span class="preset-empty-icon" aria-hidden="true">${icon("bell")}</span><strong>Presets could not load</strong><p>Check your connection, then reload the page to try again.</p></div>`;
+      grid.removeAttribute("aria-busy");
+    }
+    if (filters) filters.innerHTML = "";
+    const count = $("[data-preset-count]");
+    if (count) count.textContent = "Presets are not available right now.";
+    throw error;
   });
 }
 
@@ -12616,6 +12629,14 @@ async function retryDetailLoad() {
   }
 }
 
+/* Remove the top loading bar when the first load is done. */
+function finishBoot() {
+  const root = document.documentElement;
+  if (!root.classList.contains("is-booting")) return;
+  root.classList.remove("is-booting");
+  root.classList.add("is-ready");
+}
+
 async function initAccount() {
   /* The home grid and saved list show skeletons until the first server answer arrives. */
   libraryLoading = true;
@@ -12704,6 +12725,7 @@ async function initAccount() {
   initialDataPending = false;
   libraryLoading = false;
   if (typeof setHomeLoading === "function") setHomeLoading(false);
+  finishBoot();
   updateAccountUI();
   renderLibrary();
   refreshAccountDialogCheck();

@@ -8642,3 +8642,361 @@ dialog { overscroll-behavior: contain; }
   /* The bug report email field has a two-part selector (`.report-form input[type="email"]`), so it needs its own rule here. */
   .report-form input[type="email"] { font-size: 16px; }
 }
+
+/* =========================================================
+   Loading states and interaction polish
+   ========================================================= */
+
+/* ---------- Scrollbars, selection, tap feedback ---------- */
+* { scrollbar-width: thin; scrollbar-color: #c7d4e2 transparent; }
+html[data-theme="dark"] * { scrollbar-color: #2c4763 transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background-color: #c7d4e2;
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background-color: #a9bccf; }
+html[data-theme="dark"] ::-webkit-scrollbar-thumb { background-color: #2c4763; }
+html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background-color: #3b5c7c; }
+html[data-theme="dark"] ::selection { background: #16496a; color: #f2f8fd; }
+body { -webkit-tap-highlight-color: transparent; }
+
+/* ---------- Boot loading bar ---------- */
+.boot-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 400;
+  height: 3px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .35s ease;
+}
+html.is-booting .boot-bar { opacity: 1; }
+.boot-bar span {
+  display: block;
+  width: 42%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, #229ed9 25%, #ffab5e 58%, #ff8a5b 78%, transparent);
+  box-shadow: 0 0 12px rgba(255, 154, 60, .55);
+  animation: boot-slide 1.35s linear infinite;
+}
+@keyframes boot-slide {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(260%); }
+}
+
+/* Status pill pulse while the first status check runs */
+.announce-status[data-tone="muted"] .announce-status-dot { animation: status-check 1s ease-in-out infinite; }
+@keyframes status-check {
+  0%, 100% { opacity: .4; }
+  50% { opacity: 1; }
+}
+
+/* ---------- Skeleton kit additions ---------- */
+/* Filter chips (browse categories and preset use cases) */
+.skeleton-chip { flex: none; width: 78px; height: 35px; border-radius: 999px; }
+.skeleton-chip:nth-child(3n+1) { width: 94px; }
+.skeleton-chip:nth-child(3n+2) { width: 68px; }
+.skeleton-chip--sm { width: 66px; height: 36px; }
+.skeleton-chip--sm:nth-child(3n+1) { width: 78px; }
+.skeleton-chip--sm:nth-child(3n+2) { width: 58px; }
+.skeleton-chip:nth-child(2) { --sk-delay: .1s; }
+.skeleton-chip:nth-child(3) { --sk-delay: .2s; }
+.skeleton-chip:nth-child(4) { --sk-delay: .3s; }
+.skeleton-chip:nth-child(5) { --sk-delay: .4s; }
+.skeleton-chip:nth-child(6) { --sk-delay: .5s; }
+
+/* Live activity strip */
+.skeleton-live {
+  width: clamp(150px, 30vw, 240px);
+  height: 12px;
+  margin: 1px 0;
+  border-radius: 6px;
+}
+
+/* Small icon tile with the forge hammer and anvil */
+.skeleton-tile--sm {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background-position: center 27px;
+  background-size: 20px 10px;
+}
+.skeleton-tile--sm::before {
+  width: 17px;
+  height: 17px;
+  margin: -9px 0 0 -8.5px;
+}
+html[data-theme="dark"] .skeleton-tile--sm {
+  background-image: var(--forge-anvil-ember-dark);
+  background-position: center 27px;
+  background-size: 20px 10px;
+}
+
+/* Preset cards */
+.preset-card--skeleton { pointer-events: none; }
+.preset-card--skeleton:nth-child(2) { --sk-delay: .14s; }
+.preset-card--skeleton .preset-card-heading {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 2px;
+}
+.skeleton-title--sm { width: 72%; height: 18px; margin-top: 0; }
+.preset-card--skeleton > .skeleton-text { margin-top: 13px; }
+.preset-card--skeleton > .skeleton-text + .skeleton-text { margin-top: 8px; }
+.preset-card--skeleton .preset-exts { margin-top: 14px; }
+.preset-card--skeleton .preset-exts .skeleton-pill { width: 90px; height: 30px; border-radius: 9px; }
+.preset-actions--skeleton {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.preset-actions--skeleton .skeleton-btn { flex: 1 1 130px; height: 42px; }
+
+/* Preset data could not load: reuse the preset-empty look inside the grid */
+.presets-failed { grid-column: 1 / -1; margin-top: 0; }
+
+/* ---------- Press feedback and dialog entrance ---------- */
+.btn:active { transform: translateY(1px) scale(.985); }
+.tab:active,
+.chip:active,
+.preset-filter:active,
+.trend-chip:active,
+.add-btn:active { transform: scale(.96); }
+.search-submit:active,
+.search-clear:active,
+.dialog-close:active { transform: scale(.92); }
+.logo:active .logo-mark { transform: scale(.96); }
+.notify-btn:active,
+.account-btn:active,
+.theme-toggle:active,
+.library-btn:active,
+.menu-toggle:active { transform: scale(.94); }
+.builder-dialog::backdrop { animation: backdrop-in .25s ease both; }
+@keyframes backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* =========================================================
+   Reactive animations: scroll reveal, spotlight, ripple
+   ========================================================= */
+
+/* ---------- Scroll-driven reveal for sections and cards ---------- */
+@keyframes rise-in {
+  from { opacity: 0; translate: 0 20px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .trust-item,
+    .section-head,
+    .live-strip,
+    .filter-row,
+    #homeView .ext-card,
+    .presets-head,
+    .presets-controls,
+    .presets-foot,
+    .builder-panel {
+      animation: rise-in linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 60%;
+    }
+  }
+}
+
+/* ---------- Preset cards cascade in when the gallery renders ---------- */
+@keyframes card-in {
+  from { opacity: 0; translate: 0 14px; }
+  to { opacity: 1; translate: 0 0; }
+}
+#presetGrid:not([aria-busy]) .preset-card { animation: card-in .34s ease both; }
+#presetGrid:not([aria-busy]) .preset-card:nth-child(2) { animation-delay: .05s; }
+#presetGrid:not([aria-busy]) .preset-card:nth-child(3) { animation-delay: .1s; }
+#presetGrid:not([aria-busy]) .preset-card:nth-child(4) { animation-delay: .15s; }
+#presetGrid:not([aria-busy]) .preset-card:nth-child(5) { animation-delay: .2s; }
+#presetGrid:not([aria-busy]) .preset-card:nth-child(6) { animation-delay: .25s; }
+
+/* ---------- Card spotlight that follows the pointer ---------- */
+@media (hover: hover) and (pointer: fine) {
+  .ext-card:not(.ext-card--skeleton):hover,
+  .preset-card:not(.preset-card--skeleton):hover {
+    background-image: radial-gradient(340px circle at var(--mx, 50%) var(--my, 50%), rgba(34, 158, 217, .1), transparent 65%);
+  }
+  html[data-theme="dark"] .ext-card:not(.ext-card--skeleton):hover,
+  html[data-theme="dark"] .preset-card:not(.preset-card--skeleton):hover {
+    background-image: radial-gradient(340px circle at var(--mx, 50%) var(--my, 50%), rgba(127, 212, 248, .12), transparent 65%);
+  }
+}
+
+/* ---------- Press ripple on buttons ---------- */
+.btn,
+.add-btn,
+.chip,
+.tab,
+.preset-filter,
+.search-submit { position: relative; overflow: hidden; }
+.ripple {
+  position: absolute;
+  left: var(--ripple-x, 50%);
+  top: var(--ripple-y, 50%);
+  width: var(--ripple-size, 24px);
+  height: var(--ripple-size, 24px);
+  margin: calc(var(--ripple-size, 24px) / -2) 0 0 calc(var(--ripple-size, 24px) / -2);
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  animation: ripple-out .55s ease-out forwards;
+}
+@keyframes ripple-out {
+  0% { opacity: .28; transform: scale(0); }
+  100% { opacity: 0; transform: scale(1); }
+}
+
+/* ---------- Search suggestions and hero search ---------- */
+.search-suggest:not([hidden]) { animation: suggest-in .16s ease both; }
+@keyframes suggest-in {
+  from { opacity: 0; transform: translateY(-6px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+.search-suggest-row { transition: background-color .12s ease; }
+.search-icon { transition: transform .2s ease, color .2s ease; }
+.hero-search:focus-within .search-icon { color: var(--blue-600); transform: scale(1.08); }
+
+/* ---------- Theme switch icon pops when it appears ---------- */
+.theme-toggle .icon { animation: icon-pop .3s cubic-bezier(.2, 1.3, .4, 1); }
+@keyframes icon-pop {
+  from { transform: rotate(-60deg) scale(.5); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+/* ---------- Scroll progress along the header edge ---------- */
+.scroll-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: linear-gradient(90deg, #229ed9, #ffab5e);
+  transform: scaleX(var(--scroll-progress, 0));
+  transform-origin: 0 50%;
+  opacity: 0;
+  transition: opacity .25s ease;
+}
+.site-header.is-scrolled .scroll-progress { opacity: 1; }
+
+/* ---------- Reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .boot-bar span,
+  .announce-status[data-tone="muted"] .announce-status-dot,
+  .builder-dialog::backdrop,
+  .search-suggest:not([hidden]),
+  .theme-toggle .icon,
+  #presetGrid:not([aria-busy]) .preset-card,
+  .ripple { animation: none !important; }
+}
+
+/* =========================================================
+   Safety protections and stable layout
+   ========================================================= */
+
+/* ---------- Stable layout ---------- */
+/* Keep the gutter space so opening a dialog never shifts the page sideways. */
+html { scrollbar-gutter: stable; }
+/* No fake bold or italic when a web font fails to load. */
+body { font-synthesis: none; }
+
+/* Long names and notes wrap instead of pushing cards or dialogs wide. */
+.ext-desc,
+.ext-title h3,
+.preset-name,
+.preset-tagline,
+.preset-desc,
+.search-suggest-label,
+.library-item-copy strong,
+.toast { overflow-wrap: anywhere; }
+
+/* ---------- Interaction guards ---------- */
+/* Remove the double-tap zoom delay on controls. */
+a,
+button,
+summary,
+label,
+select,
+.tab,
+.chip,
+.preset-filter { touch-action: manipulation; }
+/* UI controls do not select text by accident. Paragraphs and listings still do. */
+button,
+summary,
+label,
+.tab,
+.chip,
+.preset-filter,
+.badge,
+.verified,
+.primary-nav a,
+.mobile-nav a,
+.mobile-link,
+.footer-col a,
+.footer-col button {
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* Images cannot be dragged out of place. */
+img { -webkit-user-drag: none; user-select: none; }
+/* Decorative layers never catch clicks or taps. */
+.skeleton::after,
+.skeleton-tile::before,
+.skeleton-detail-icon::before { pointer-events: none; }
+
+/* ---------- Stronger contrast and less transparency when requested ---------- */
+@media (prefers-contrast: more) {
+  :root { --line: #b3c1d1; --line-strong: #7f93a8; --muted: #42536a; }
+  html[data-theme="dark"] { --line: #44617f; --line-strong: #6c8dac; --muted: #b6c8da; }
+  :focus-visible { outline-width: 4px; }
+  .skeleton { background: #cfd9e4; }
+  html[data-theme="dark"] .skeleton { background: #35506d; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .site-header,
+  .builder-dialog::backdrop {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .site-header { background: #f6f8fb; }
+  html[data-theme="dark"] .site-header { background: #07121e; }
+  .builder-dialog::backdrop { background: rgba(6, 20, 36, .82); }
+}
+
+/* ---------- Forced colors: keep borders, focus, and loaders visible ---------- */
+@media (forced-colors: active) {
+  .btn,
+  .chip,
+  .tab,
+  .preset-filter,
+  .add-btn,
+  .ext-card,
+  .preset-card,
+  .builder-dialog,
+  .search-suggest,
+  .toast { border: 1px solid ButtonText; }
+  :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  .skeleton { background: GrayText; }
+  .skeleton::after { display: none; }
+  .boot-bar span { background: Highlight; box-shadow: none; }
+  .scroll-progress { background: Highlight; }
+}

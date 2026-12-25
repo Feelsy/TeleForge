@@ -1116,6 +1116,10 @@ mobileNav.querySelectorAll("a, button").forEach((item) => {
 let headerScrolled = false;
 const onScroll = () => {
   const scrolled = window.scrollY > 8;
+  /* Fill the thin bar under the header as the page scrolls. */
+  const max = document.documentElement.scrollHeight - window.innerHeight;
+  const progress = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+  siteHeader.style.setProperty("--scroll-progress", progress.toFixed(4));
   if (scrolled === headerScrolled) return;
   headerScrolled = scrolled;
   siteHeader.classList.toggle("is-scrolled", scrolled);
@@ -1125,6 +1129,56 @@ onScroll();
 
 window.addEventListener("resize", () => {
   if (window.innerWidth > 900 && !mobileNav.hidden) closeMobileNav();
+  onScroll();
+});
+
+/* ---------- Reactive feedback: card spotlight and button ripple ---------- */
+let spotCard = null;
+let spotFrame = 0;
+let spotX = 0;
+let spotY = 0;
+
+function applySpotlight() {
+  spotFrame = 0;
+  if (!spotCard) return;
+  const rect = spotCard.getBoundingClientRect();
+  spotCard.style.setProperty("--mx", `${Math.round(spotX - rect.left)}px`);
+  spotCard.style.setProperty("--my", `${Math.round(spotY - rect.top)}px`);
+}
+
+document.addEventListener("pointermove", (event) => {
+  if (event.pointerType === "touch" || prefersReducedMotion.matches) return;
+  const card = event.target instanceof Element
+    ? event.target.closest(".ext-card:not(.ext-card--skeleton), .preset-card:not(.preset-card--skeleton)")
+    : null;
+  if (card !== spotCard) {
+    if (spotCard) {
+      spotCard.style.removeProperty("--mx");
+      spotCard.style.removeProperty("--my");
+    }
+    spotCard = card;
+  }
+  if (!card) return;
+  spotX = event.clientX;
+  spotY = event.clientY;
+  if (!spotFrame) spotFrame = window.requestAnimationFrame(applySpotlight);
+}, { passive: true });
+
+const RIPPLE_TARGETS = ".btn, .add-btn, .chip, .tab, .preset-filter, .search-submit";
+document.addEventListener("pointerdown", (event) => {
+  if (event.button > 0 || prefersReducedMotion.matches) return;
+  const target = event.target instanceof Element ? event.target.closest(RIPPLE_TARGETS) : null;
+  if (!target || target.disabled || target.getAttribute("aria-disabled") === "true") return;
+  const rect = target.getBoundingClientRect();
+  const size = Math.max(rect.width, rect.height) * 2;
+  const ripple = document.createElement("span");
+  ripple.className = "ripple";
+  ripple.setAttribute("aria-hidden", "true");
+  ripple.style.setProperty("--ripple-x", `${Math.round(event.clientX - rect.left)}px`);
+  ripple.style.setProperty("--ripple-y", `${Math.round(event.clientY - rect.top)}px`);
+  ripple.style.setProperty("--ripple-size", `${Math.round(size)}px`);
+  ripple.addEventListener("animationend", () => ripple.remove(), { once: true });
+  target.appendChild(ripple);
 });
 
 /* Builder form, library, detail page, theme and routing live in features.js. */
