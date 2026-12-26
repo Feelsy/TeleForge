@@ -1,2 +1,2 @@
-# Teleforge
+# TeleForge
 (Disclaimer: This is vibe coded)
