@@ -28,6 +28,12 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || "0.0.0.0";
 
 const SESSION_DAYS = 30;
+/* Reviewers can change the store, so their sessions end much sooner than member sessions. */
+const REVIEWER_SESSION_HOURS = 12;
+const SESSION_MS = SESSION_DAYS * 24 * 60 * 60 * 1000;
+const REVIEWER_SESSION_MS = REVIEWER_SESSION_HOURS * 60 * 60 * 1000;
+const REVIEWER_CODE_TTL_MS = 10 * 60 * 1000;
+const REVIEWER_CODE_MAX_ATTEMPTS = 5;
 const MAX_BODY = 64 * 1024;
 const TOOL_BODY_LIMIT = 256 * 1024;
 const MEDIA_BODY_LIMIT = 22 * 1024 * 1024;
@@ -156,6 +162,7 @@ function emptyDB() {
     passwordResets: [],
     emailVerifications: [],
     reviewerInvites: [],
+    reviewerLogins: [],
     issueReports: [],
     notifications: [],
     stats: {},
@@ -233,7 +240,7 @@ const RESTORE_ARRAY_KEYS = [
   ["issueReports", "bug reports"], ["notifications", "notices"], ["takenDown", "taken-down listings"], ["showcaseRequests", "showcase updates"],
   ["reviewerNotices", "reviewer notices"], ["reviewerInvites", "reviewer invites"], ["sync", "settings backups"], ["activity", "activity"],
   ["telegramLinks", "Telegram links"], ["telegramConnected", "Telegram connections"], ["telegramTickets", "Telegram tickets"],
-  ["telegramUpdates", "Telegram updates"], ["passwordResets", "password resets"], ["emailVerifications", "email verifications"], ["adminLog", "action log"]
+  ["telegramUpdates", "Telegram updates"], ["passwordResets", "password resets"], ["emailVerifications", "email verifications"], ["reviewerLogins", "reviewer sign-in codes"], ["adminLog", "action log"]
 ];
 const RESTORE_OBJECT_KEYS = [["stats", "stats"], ["compat", "compatibility checks"], ["statusHistory", "status history"], ["engine", "review engine settings"]];
 
@@ -253,6 +260,264 @@ function restoreBackupProblem(raw) {
     if (raw[key] !== undefined && !isPlainObject(raw[key])) return `This file is not a TeleForge store backup: the ${label} settings are damaged. ${pick}`;
   }
   return "";
+}
+
+/* ---------- Restore preview: compare the live store with a chosen backup before a reviewer confirms ---------- */
+function restorePreviewRole(value) {
+  return value === "admin" ? "admin" : "user";
+}
+
+function restorePreviewUserRow(user, { fromBackup = false, forced = false, rawHash = "" } = {}) {
+  const verified = fromBackup && typeof user.emailVerifiedAt === "undefined" ? true : Boolean(user.emailVerifiedAt);
+  return {
+    id: cleanText(user.id, 80),
+    name: cleanText(user.name, 80),
+    email: cleanText(user.email, 160),
+    role: restorePreviewRole(user.role),
+    suspended: Boolean(user.suspended),
+    verified: forced ? true : verified,
+    _hash: String(rawHash || "")
+  };
+}
+
+function restorePreviewPublicUser(row) {
+  return { id: row.id, name: row.name, email: row.email, role: row.role, suspended: row.suspended, verified: row.verified };
+}
+
+function restorePreviewActiveReviewer(row) {
+  return row.role === "admin" && !row.suspended && row.verified;
+}
+
+function restorePreviewListingRow(pub) {
+  const media = Array.isArray(pub.media) ? pub.media : [];
+  return {
+    id: cleanText(pub.id, 80),
+    ref: cleanText(pub.ref, 40),
+    name: cleanText(pub.name, 80) || "Untitled listing",
+    category: cleanText(pub.category, 40),
+    pitch: cleanText(pub.pitch, 200),
+    link: cleanText(pub.link, 400),
+    publishedAt: cleanText(pub.publishedAt, 40),
+    _mediaCount: media.length,
+    _mediaKey: media.map((item) => cleanText(item && item.url, 200)).join("|")
+  };
+}
+
+function restorePreviewPublicListing(row) {
+  return { id: row.id, ref: row.ref, name: row.name, category: row.category, publishedAt: row.publishedAt };
+}
+
+function restorePreviewFirstMap(rows, key) {
+  const map = new Map();
+  rows.forEach((row) => {
+    if (!map.has(row[key])) map.set(row[key], row);
+  });
+  return map;
+}
+
+function restorePreviewUserChange(field, before, after) {
+  if (field === "role") return { from: before.role === "admin" ? "reviewer" : "user", to: after.role === "admin" ? "reviewer" : "user" };
+  if (field === "suspended") return { from: before.suspended ? "suspended" : "active", to: after.suspended ? "suspended" : "active" };
+  if (field === "verified") return { from: before.verified ? "verified" : "unverified", to: after.verified ? "verified" : "unverified" };
+  if (field === "password") return { from: "", to: "" };
+  return { from: before[field], to: after[field] };
+}
+
+function restorePreviewListingChange(field, before, after) {
+  if (field === "media") return { from: before._mediaCount, to: after._mediaCount };
+  if (field === "pitch" || field === "link") return { from: "", to: "" };
+  return { from: before[field], to: after[field] };
+}
+
+function restorePreviewCompareUsers(beforeRows, afterRows) {
+  const beforeMap = restorePreviewFirstMap(beforeRows, "id");
+  const afterMap = restorePreviewFirstMap(afterRows, "id");
+  const added = afterRows.filter((row) => !beforeMap.has(row.id)).map(restorePreviewPublicUser);
+  const removed = beforeRows.filter((row) => !afterMap.has(row.id)).map(restorePreviewPublicUser);
+  const changed = [];
+  const fields = ["name", "email", "role", "suspended", "verified", "password"];
+  afterMap.forEach((after, id) => {
+    const before = beforeMap.get(id);
+    if (!before) return;
+    const changedFields = [];
+    const changes = {};
+    fields.forEach((field) => {
+      const differs = field === "password" ? before._hash !== after._hash : before[field] !== after[field];
+      if (!differs) return;
+      changedFields.push(field);
+      changes[field] = restorePreviewUserChange(field, before, after);
+    });
+    if (changedFields.length) changed.push({ ...restorePreviewPublicUser(after), fields: changedFields, changes });
+  });
+  changed.sort((a, b) => String(a.email).localeCompare(String(b.email)) || String(a.id).localeCompare(String(b.id)));
+  return { before: beforeRows.length, after: afterRows.length, added, removed, changed };
+}
+
+function restorePreviewCompareListings(beforeRows, afterRows) {
+  const beforeMap = restorePreviewFirstMap(beforeRows, "id");
+  const afterMap = restorePreviewFirstMap(afterRows, "id");
+  const added = afterRows.filter((row) => !beforeMap.has(row.id)).map(restorePreviewPublicListing);
+  const removed = beforeRows.filter((row) => !afterMap.has(row.id)).map(restorePreviewPublicListing);
+  const changed = [];
+  afterMap.forEach((after, id) => {
+    const before = beforeMap.get(id);
+    if (!before) return;
+    const changedFields = [];
+    const changes = {};
+    ["ref", "name", "category", "pitch", "link", "publishedAt"].forEach((field) => {
+      if (before[field] === after[field]) return;
+      changedFields.push(field);
+      changes[field] = restorePreviewListingChange(field, before, after);
+    });
+    if (before._mediaKey !== after._mediaKey) {
+      changedFields.push("media");
+      changes.media = restorePreviewListingChange("media", before, after);
+    }
+    if (changedFields.length) changed.push({ ...restorePreviewPublicListing(after), fields: changedFields, changes });
+  });
+  changed.sort((a, b) => a.id.localeCompare(b.id));
+  return { before: beforeRows.length, after: afterRows.length, added, removed, changed };
+}
+
+function restorePreviewCompareSubmissions(beforeRows, afterRows) {
+  const beforeMap = restorePreviewFirstMap(beforeRows, "ref");
+  const afterMap = restorePreviewFirstMap(afterRows, "ref");
+  const added = afterRows.filter((row) => row.ref && !beforeMap.has(row.ref)).map((row) => ({ ref: row.ref, name: cleanText(row.name, 80), status: cleanText(row.status, 30) || "pending" }));
+  const removed = beforeRows.filter((row) => row.ref && !afterMap.has(row.ref)).map((row) => ({ ref: row.ref, name: cleanText(row.name, 80), status: cleanText(row.status, 30) || "pending" }));
+  const statusChanged = [];
+  afterMap.forEach((after, ref) => {
+    if (!ref) return;
+    const before = beforeMap.get(ref);
+    if (!before) return;
+    const from = cleanText(before.status, 30) || "pending";
+    const to = cleanText(after.status, 30) || "pending";
+    if (from !== to) statusChanged.push({ ref, name: cleanText(after.name, 80), from, to });
+  });
+  return { before: beforeRows.length, after: afterRows.length, added, removed, statusChanged };
+}
+
+function fileDigestHex(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const stream = fs.createReadStream(filePath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("end", () => resolve(hash.digest("hex")));
+    stream.on("error", reject);
+  });
+}
+
+/* Compare the uploaded media files with data/media/. Restore keeps live files that are not in the archive. */
+async function restorePreviewMedia(mediaEntries) {
+  const diskFiles = diskMediaFiles().map((file) => ({ filename: file.filename, size: file.size }));
+  const diskMap = new Map(diskFiles.map((file) => [file.filename, file]));
+  if (mediaEntries === null) {
+    return {
+      mode: "json",
+      before: diskFiles.length,
+      after: diskFiles.length,
+      added: [],
+      replaced: [],
+      kept: diskFiles,
+      unchangedCount: diskFiles.length
+    };
+  }
+  const entries = Array.isArray(mediaEntries) ? mediaEntries : [];
+  const archiveNames = new Set();
+  const added = [];
+  const replaced = [];
+  let unchangedCount = 0;
+  for (const entry of entries) {
+    if (!entry || !SAFE_MEDIA_FILE_RE.test(String(entry.filename || ""))) continue;
+    archiveNames.add(entry.filename);
+    const existing = diskMap.get(entry.filename);
+    if (!existing) {
+      added.push({ filename: entry.filename, size: entry.size });
+      continue;
+    }
+    let same = existing.size === entry.size;
+    if (same) {
+      try {
+        const [oldDigest, newDigest] = await Promise.all([
+          fileDigestHex(path.join(MEDIA_DIR, entry.filename)),
+          fileDigestHex(entry.path)
+        ]);
+        same = oldDigest === newDigest;
+      } catch (error) {
+        same = false;
+      }
+    }
+    if (same) unchangedCount += 1;
+    else replaced.push({ filename: entry.filename, size: entry.size, previousSize: existing.size });
+  }
+  const kept = diskFiles.filter((file) => !archiveNames.has(file.filename));
+  return {
+    mode: "archive",
+    before: diskFiles.length,
+    after: diskFiles.length + added.length,
+    added,
+    replaced,
+    kept,
+    unchangedCount
+  };
+}
+
+async function buildRestorePreview(raw, mediaEntries, admin) {
+  const currentUsers = (Array.isArray(db.users) ? db.users : []).filter(isPlainObject);
+  const backupUsers = (Array.isArray(raw.users) ? raw.users : []).filter(isPlainObject);
+  const beforeUsers = currentUsers.map((user) => restorePreviewUserRow(user, { rawHash: user.hash }));
+  const afterUsers = backupUsers.map((user) => restorePreviewUserRow(user, { fromBackup: true, rawHash: user.hash }));
+  const adminEmail = String(admin.email || "").toLowerCase();
+  const meIndex = backupUsers.findIndex((user) => user && (user.id === admin.id || String(user.email || "").toLowerCase() === adminEmail));
+  let youAddedBack = false;
+  let meAfter;
+  if (meIndex === -1) {
+    youAddedBack = true;
+    const mine = currentUsers.find((user) => user.id === admin.id || String(user.email || "").toLowerCase() === adminEmail) || admin;
+    meAfter = restorePreviewUserRow(mine, { forced: true, rawHash: mine.hash });
+    afterUsers.push(meAfter);
+  } else {
+    meAfter = afterUsers[meIndex];
+    meAfter.role = "admin";
+    meAfter.suspended = false;
+    meAfter.verified = true;
+  }
+  const backupReviewerCount = backupUsers.filter((user) => {
+    const row = restorePreviewUserRow(user, { fromBackup: true });
+    return restorePreviewActiveReviewer(row);
+  }).length;
+
+  const currentListings = (Array.isArray(db.published) ? db.published : []).filter(isPlainObject).map(restorePreviewListingRow);
+  const backupListings = (Array.isArray(raw.published) ? raw.published : []).filter(isPlainObject).map(restorePreviewListingRow);
+  const currentSubmissions = (Array.isArray(db.submissions) ? db.submissions : []).filter(isPlainObject);
+  const backupSubmissions = (Array.isArray(raw.submissions) ? raw.submissions : []).filter(isPlainObject);
+
+  const beforeActive = beforeUsers.filter(restorePreviewActiveReviewer);
+  const afterActive = afterUsers.filter(restorePreviewActiveReviewer);
+  const beforeActiveIds = new Set(beforeActive.map((row) => row.id));
+  const afterActiveIds = new Set(afterActive.map((row) => row.id));
+  const addedReviewers = afterActive.filter((row) => !beforeActiveIds.has(row.id)).map(restorePreviewPublicUser);
+  const removedReviewers = beforeActive.filter((row) => !afterActiveIds.has(row.id)).map(restorePreviewPublicUser);
+
+  const accounts = restorePreviewCompareUsers(beforeUsers, afterUsers);
+  const listings = restorePreviewCompareListings(currentListings, backupListings);
+  return {
+    ok: true,
+    fileKind: mediaEntries === null ? "json" : "archive",
+    accounts,
+    listings,
+    submissions: restorePreviewCompareSubmissions(currentSubmissions, backupSubmissions),
+    media: await restorePreviewMedia(mediaEntries),
+    reviewerAccess: {
+      before: beforeActive.length,
+      after: afterActive.length,
+      backupReviewers: backupReviewerCount,
+      added: addedReviewers,
+      removed: removedReviewers,
+      you: { ...restorePreviewPublicUser(meAfter), addedBack: youAddedBack, staysSignedIn: true },
+      sessionsBefore: Array.isArray(db.sessions) ? db.sessions.length : 0,
+      sessionsInBackup: Array.isArray(raw.sessions) ? raw.sessions.length : 0
+    }
+  };
 }
 
 function loadDB() {
@@ -701,10 +966,28 @@ function isVerified(user) {
   return Boolean(user && user.emailVerifiedAt);
 }
 
+function sessionMaxAgeMs(user) {
+  return user && user.role === "admin" ? REVIEWER_SESSION_MS : SESSION_MS;
+}
+
+/* A session that belongs to a reviewer now ends 12 hours after it was made, even if the stored expiry is later. */
+function sessionExpiresAt(user, session) {
+  const stored = Number(session.expiresAt) || 0;
+  if (user && user.role === "admin") {
+    const created = Date.parse(session.createdAt || "");
+    if (Number.isFinite(created) && created > 0) return Math.min(stored, created + REVIEWER_SESSION_MS);
+  }
+  return stored;
+}
+
 function pruneSessions() {
   const now = Date.now();
   const before = db.sessions.length;
-  db.sessions = db.sessions.filter((session) => session.expiresAt > now);
+  db.sessions = db.sessions.filter((session) => {
+    if (!(session.expiresAt > now)) return false;
+    const owner = db.users.find((user) => user.id === session.userId);
+    return sessionExpiresAt(owner, session) > now;
+  });
   return db.sessions.length !== before;
 }
 
@@ -763,7 +1046,7 @@ function createSession(user, req, timezone) {
     userId: user.id,
     createdAt: stamp,
     lastSeenAt: stamp,
-    expiresAt: now + SESSION_DAYS * 24 * 60 * 60 * 1000,
+    expiresAt: now + sessionMaxAgeMs(user),
     device: req ? describeDevice(req) : "Unknown device",
     place: req ? sessionPlace(req) : "",
     timezone: cleanText(timezone, 60)
@@ -825,13 +1108,13 @@ function sessionUser(req) {
   const tokenHash = sha256(token);
   const session = db.sessions.find((item) => item.tokenHash === tokenHash);
   if (!session) return null;
-  if (session.expiresAt <= Date.now()) {
+  const user = db.users.find((item) => item.id === session.userId) || null;
+  if (sessionExpiresAt(user, session) <= Date.now()) {
     db.sessions = db.sessions.filter((item) => item !== session);
     saveDB();
     return null;
   }
   touchSession(session);
-  const user = db.users.find((item) => item.id === session.userId) || null;
   return user && !user.suspended ? user : null;
 }
 
@@ -853,6 +1136,24 @@ function requireAdmin(req) {
     throw error;
   }
   return user;
+}
+
+/* Sensitive reviewer actions ask for the password again, so a borrowed session alone is not enough. */
+function checkReviewerPassword(admin, password, actionText, scope) {
+  if (!allow(`${scope}:${admin.id}`, 10, 15 * 60 * 1000)) {
+    throw fail(429, "Too many password attempts. Wait a few minutes and try again.");
+  }
+  const value = String(password == null ? "" : password);
+  if (!value) {
+    throw fail(400, `Enter your password again to ${actionText}.`, { confirmPassword: "Enter your password." });
+  }
+  if (value.length > 200 || !verifyPassword(value, admin)) {
+    throw fail(400, "Your password is not correct.", { confirmPassword: "Your password is not correct." });
+  }
+}
+
+function sessionCookie(req, user, token) {
+  return cookieHeader(req, token, Math.floor(sessionMaxAgeMs(user) / 1000));
 }
 
 /* ---------- Data views ---------- */
@@ -3497,6 +3798,156 @@ function resetEmail(user, link) {
 }
 
 /* ---------- Email verification ---------- */
+/* ---------- Reviewer sign-in codes ---------- */
+function maskEmail(email) {
+  const value = String(email || "");
+  const at = value.indexOf("@");
+  if (at <= 0) return value ? "***" : "";
+  return `${value[0]}***${value.slice(at)}`;
+}
+
+function hashCode(code, salt) {
+  return crypto.scryptSync(String(code), String(salt), 32).toString("hex");
+}
+
+function pruneReviewerLogins(now = Date.now()) {
+  const rows = Array.isArray(db.reviewerLogins) ? db.reviewerLogins : [];
+  const live = rows.filter((row) => row && row.expiresAt > now);
+  if (live.length !== rows.length) {
+    db.reviewerLogins = live;
+    return true;
+  }
+  return false;
+}
+
+function reviewerCodeEmail(user, code) {
+  const name = user.name || "there";
+  const minutes = Math.round(REVIEWER_CODE_TTL_MS / 60000);
+  const text = [
+    `Hi ${name},`,
+    "",
+    "Your TeleForge reviewer sign-in code is:",
+    "",
+    code,
+    "",
+    `Enter this code to finish signing in. It works once and expires in ${minutes} minutes.`,
+    "",
+    "If you did not try to sign in, change your password now and tell the other reviewers."
+  ].join("\n");
+  return { subject: "Your TeleForge reviewer sign-in code", text };
+}
+
+/* Send the code by email. Without MAIL_HOST, write it to the server log so self-hosted stores still work. */
+async function deliverReviewerCode(req, user, code) {
+  const masked = maskEmail(user.email);
+  if (mailConfigured()) {
+    const mail = reviewerCodeEmail(user, code);
+    try {
+      await sendMail({
+        host: MAIL_HOST,
+        port: MAIL_PORT,
+        secure: MAIL_SECURE,
+        user: MAIL_USER,
+        pass: MAIL_PASS,
+        from: MAIL_FROM,
+        to: user.email,
+        subject: mail.subject,
+        text: mail.text
+      });
+    } catch (error) {
+      console.warn("Reviewer sign-in code email failed:", error.message);
+      const failure = fail(503, "We could not send your sign-in code email. Try again in a moment.");
+      failure.safe = true;
+      throw failure;
+    }
+    return {
+      delivery: "email",
+      maskedEmail: masked,
+      message: `We sent a one-time code to ${masked}. Enter it to finish signing in.`
+    };
+  }
+  console.log(`Reviewer sign-in code for ${user.email}: ${code}`);
+  console.warn("MAIL_HOST is not set. The reviewer sign-in code was written to the server log only.");
+  return {
+    delivery: "log",
+    maskedEmail: masked,
+    message: "Email is not set up on this server, so the one-time code was written to the server log. Enter it to finish signing in."
+  };
+}
+
+/* First step for a reviewer: store a hashed one-time code and send it. No session is made yet. */
+async function startReviewerChallenge(req, user, timezone) {
+  const now = Date.now();
+  pruneReviewerLogins(now);
+  const rows = Array.isArray(db.reviewerLogins) ? db.reviewerLogins : (db.reviewerLogins = []);
+  const challenge = crypto.randomBytes(32).toString("base64url");
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+  const salt = crypto.randomBytes(16).toString("hex");
+  const row = {
+    id: newId("rlg"),
+    userId: user.id,
+    challengeHash: sha256(challenge),
+    codeSalt: salt,
+    codeHash: hashCode(code, salt),
+    createdAt: new Date(now).toISOString(),
+    expiresAt: now + REVIEWER_CODE_TTL_MS,
+    attempts: 0,
+    device: describeDevice(req),
+    place: sessionPlace(req),
+    timezone: cleanText(timezone, 60)
+  };
+  rows.push(row);
+  /* Keep the newest five pending sign-ins per reviewer, so a code request cannot grow the file. */
+  const mine = rows
+    .filter((item) => item && item.userId === user.id)
+    .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+  while (mine.length > 5) {
+    const old = mine.shift();
+    const index = rows.indexOf(old);
+    if (index >= 0) rows.splice(index, 1);
+  }
+  if (rows.length > 500) rows.splice(0, rows.length - 500);
+  saveDB();
+  let delivery;
+  try {
+    delivery = await deliverReviewerCode(req, user, code);
+  } catch (error) {
+    db.reviewerLogins = rows.filter((item) => item !== row);
+    saveDB();
+    throw error;
+  }
+  return {
+    secondStep: "email",
+    challenge,
+    ...delivery,
+    expiresAt: new Date(row.expiresAt).toISOString()
+  };
+}
+
+async function resendReviewerChallenge(req, row) {
+  const user = db.users.find((item) => item.id === row.userId);
+  if (!user || user.suspended || !isVerified(user) || user.role !== "admin") {
+    const failure = fail(400, "This sign-in has expired. Sign in again to get a new code.");
+    failure.code = "login_expired";
+    throw failure;
+  }
+  const now = Date.now();
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+  const salt = crypto.randomBytes(16).toString("hex");
+  row.codeSalt = salt;
+  row.codeHash = hashCode(code, salt);
+  row.attempts = 0;
+  row.createdAt = new Date(now).toISOString();
+  row.expiresAt = now + REVIEWER_CODE_TTL_MS;
+  saveDB();
+  const delivery = await deliverReviewerCode(req, user, code);
+  return {
+    secondStep: "email",
+    ...delivery,
+    expiresAt: new Date(row.expiresAt).toISOString()
+  };
+}
+
 function verifyEmail(user, link) {
   const name = user.name || "there";
   const hours = Math.round(VERIFY_TTL_MS / 3600000);
@@ -4407,8 +4858,94 @@ async function handleApi(req, res, url) {
     if (user.role !== "admin" && ADMIN_EMAILS.includes(email)) {
       user.role = "admin";
     }
+    /* Reviewers need a second step. No session is made until the emailed one-time code is entered. */
+    if (user.role === "admin") {
+      const challenge = await startReviewerChallenge(req, user, body.timezone);
+      sendJSON(req, res, 200, challenge);
+      return;
+    }
     const token = createSession(user, req, body.timezone);
-    sendJSON(req, res, 200, meState(user), { "Set-Cookie": cookieHeader(req, token, SESSION_DAYS * 24 * 60 * 60) });
+    sendJSON(req, res, 200, meState(user), { "Set-Cookie": sessionCookie(req, user, token) });
+    return;
+  }
+
+  /* Second sign-in step for a reviewer: check the one-time code and make the short session. */
+  if (pathname === "/api/auth/login/code" && method === "POST") {
+    const ip = clientIP(req);
+    if (!allow(`login-code:${ip}`, 30, 10 * 60 * 1000)) throw fail(429, "Too many sign-in attempts. Wait a few minutes and try again.");
+    const body = await readJSONBody(req);
+    const challenge = String(body.challenge == null ? "" : body.challenge).trim();
+    const code = String(body.code == null ? "" : body.code).trim();
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(challenge)) {
+      const error = fail(400, "This sign-in has expired. Sign in again.");
+      error.code = "login_expired";
+      throw error;
+    }
+    const rows = Array.isArray(db.reviewerLogins) ? db.reviewerLogins : [];
+    const row = rows.find((item) => item && item.challengeHash === sha256(challenge));
+    const now = Date.now();
+    const expired = () => {
+      const error = fail(400, "This sign-in code has expired. Sign in again to get a new code.");
+      error.code = "login_expired";
+      return error;
+    };
+    if (!row || row.expiresAt <= now || (Number(row.attempts) || 0) >= REVIEWER_CODE_MAX_ATTEMPTS) {
+      if (row) {
+        db.reviewerLogins = rows.filter((item) => item !== row);
+        saveDB();
+      }
+      throw expired();
+    }
+    const user = db.users.find((item) => item.id === row.userId);
+    if (!user || user.suspended || !isVerified(user) || user.role !== "admin") {
+      db.reviewerLogins = rows.filter((item) => item !== row);
+      saveDB();
+      throw expired();
+    }
+    const expected = String(row.codeHash || "");
+    const actual = hashCode(code, row.codeSalt || "");
+    if (!/^\d{6}$/.test(code) || !safeEqual(actual, expected)) {
+      row.attempts = (Number(row.attempts) || 0) + 1;
+      if (row.attempts >= REVIEWER_CODE_MAX_ATTEMPTS) {
+        db.reviewerLogins = rows.filter((item) => item !== row);
+        saveDB();
+        const locked = fail(400, "Too many wrong codes. Sign in again to get a new code.");
+        locked.code = "login_expired";
+        throw locked;
+      }
+      saveDB();
+      throw fail(400, "That code is not correct. Check the code and try again.", { code: "Check the code and try again." });
+    }
+    /* One-time code: drop the pending row before making the session. */
+    db.reviewerLogins = rows.filter((item) => item !== row);
+    const timezone = cleanText(body.timezone, 60) || row.timezone || "";
+    const token = createSession(user, req, timezone);
+    sendJSON(req, res, 200, meState(user), { "Set-Cookie": sessionCookie(req, user, token) });
+    return;
+  }
+
+  /* Send a new one-time code for a pending reviewer sign-in. The challenge stays the same. */
+  if (pathname === "/api/auth/login/code/resend" && method === "POST") {
+    const ip = clientIP(req);
+    if (!allow(`login-code-resend:${ip}`, 15, 10 * 60 * 1000)) throw fail(429, "Too many code requests. Wait a few minutes and try again.");
+    const body = await readJSONBody(req);
+    const challenge = String(body.challenge == null ? "" : body.challenge).trim();
+    const rows = Array.isArray(db.reviewerLogins) ? db.reviewerLogins : [];
+    const row = /^[A-Za-z0-9_-]{32,128}$/.test(challenge) ? rows.find((item) => item && item.challengeHash === sha256(challenge)) : null;
+    if (!row || row.expiresAt <= Date.now()) {
+      if (row) {
+        db.reviewerLogins = rows.filter((item) => item !== row);
+        saveDB();
+      }
+      const expired = fail(400, "This sign-in has expired. Sign in again to get a new code.");
+      expired.code = "login_expired";
+      throw expired;
+    }
+    if (!allow(`login-code-resend-row:${row.id}`, 3, 10 * 60 * 1000)) {
+      throw fail(429, "We sent several codes already. Wait a few minutes and try again.");
+    }
+    const payload = await resendReviewerChallenge(req, row);
+    sendJSON(req, res, 200, { ...payload, challenge });
     return;
   }
 
@@ -4452,8 +4989,14 @@ async function handleApi(req, res, url) {
         href: "#browse"
       });
     }
+    if (user.role === "admin") {
+      saveDB();
+      const challenge = await startReviewerChallenge(req, user, body.timezone);
+      sendJSON(req, res, 200, { ...challenge, message: `Email verified. ${challenge.message}` });
+      return;
+    }
     const sessionToken = createSession(user, req, body.timezone);
-    sendJSON(req, res, 200, { ...meState(user), message: "Email verified. You are signed in." }, { "Set-Cookie": cookieHeader(req, sessionToken, SESSION_DAYS * 24 * 60 * 60) });
+    sendJSON(req, res, 200, { ...meState(user), message: "Email verified. You are signed in." }, { "Set-Cookie": sessionCookie(req, user, sessionToken) });
     return;
   }
 
@@ -4514,8 +5057,8 @@ async function handleApi(req, res, url) {
     }
     logAdmin({ email: user.email }, "user-invite-accept", `Accepted the reviewer invite from ${row.invitedBy || "a reviewer"} and joined as a reviewer`);
     saveDB();
-    const sessionToken = createSession(user, req, body.timezone);
-    sendJSON(req, res, 200, { ...meState(user), message: "You are now a reviewer. Welcome to the team." }, { "Set-Cookie": cookieHeader(req, sessionToken, SESSION_DAYS * 24 * 60 * 60) });
+    const challenge = await startReviewerChallenge(req, user, body.timezone);
+    sendJSON(req, res, 200, { ...challenge, message: `Your reviewer account is ready. ${challenge.message}` });
     return;
   }
 
@@ -4561,6 +5104,7 @@ async function handleApi(req, res, url) {
     const currentHash = token ? sha256(token) : "";
     db.sessions = db.sessions.filter((session) => session.userId !== user.id || session.tokenHash === currentHash);
     db.passwordResets = db.passwordResets.filter((row) => row.userId !== user.id);
+    db.reviewerLogins = (Array.isArray(db.reviewerLogins) ? db.reviewerLogins : []).filter((row) => row && row.userId !== user.id);
     notifyUser(user.id, {
       kind: "security",
       title: "Password changed",
@@ -4641,6 +5185,7 @@ async function handleApi(req, res, url) {
     db.issueReports = (Array.isArray(db.issueReports) ? db.issueReports : []).filter((item) => item.userId !== user.id);
     db.passwordResets = db.passwordResets.filter((item) => item.userId !== user.id);
     db.emailVerifications = db.emailVerifications.filter((item) => item.userId !== user.id);
+    db.reviewerLogins = (Array.isArray(db.reviewerLogins) ? db.reviewerLogins : []).filter((item) => item && item.userId !== user.id);
     db.notifications = (Array.isArray(db.notifications) ? db.notifications : []).filter((item) => item.userId !== user.id);
     removedStoreIds.forEach((storeId) => { if (db.stats && typeof db.stats === "object") delete db.stats[storeId]; dropCompatFor(storeId); });
     /* Reviewers see a notice in the review queue, and get an email when mail is on. */
@@ -4769,14 +5314,21 @@ async function handleApi(req, res, url) {
     /* One-time link: drop every reset row for this user and sign out old sessions. */
     db.passwordResets = db.passwordResets.filter((item) => item.userId !== user.id);
     db.sessions = db.sessions.filter((session) => session.userId !== user.id);
+    db.reviewerLogins = (Array.isArray(db.reviewerLogins) ? db.reviewerLogins : []).filter((item) => item && item.userId !== user.id);
     notifyUser(user.id, {
       kind: "security",
       title: "Password reset",
       body: "Your password was reset by email. Other devices were signed out.",
       href: "#account"
     });
-        const sessionToken = createSession(user, req, body.timezone);
-    sendJSON(req, res, 200, meState(user), { "Set-Cookie": cookieHeader(req, sessionToken, SESSION_DAYS * 24 * 60 * 60) });
+    if (user.role === "admin") {
+      saveDB();
+      const challenge = await startReviewerChallenge(req, user, body.timezone);
+      sendJSON(req, res, 200, challenge);
+      return;
+    }
+    const sessionToken = createSession(user, req, body.timezone);
+    sendJSON(req, res, 200, meState(user), { "Set-Cookie": sessionCookie(req, user, sessionToken) });
     return;
   }
 
@@ -5287,12 +5839,54 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  /* A reviewer previews what a backup restore would change. This checks the same file and media rules as the restore, in a temporary folder, and never changes the live store. */
+  if (pathname === "/api/admin/restore/preview" && method === "POST") {
+    const admin = requireAdmin(req);
+    if (!allow(`admin-restore-preview:${admin.id}`, 60, 60 * 60 * 1000)) throw fail(429, "Slow down. Too many restore previews in the last hour.");
+    const contentType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+    const isArchive = contentType === "application/x-tar" || contentType === "application/tar" || contentType === "application/octet-stream";
+    let workDir = "";
+    let mediaEntries = null;
+    let raw = null;
+    try {
+      if (isArchive) {
+        fs.mkdirSync(BACKUP_DIR, { recursive: true });
+        workDir = fs.mkdtempSync(path.join(BACKUP_DIR, ".preview-"));
+        const archivePath = path.join(workDir, "upload.tar");
+        await saveArchiveUpload(req, archivePath, BACKUP_ARCHIVE_LIMIT);
+        const extracted = await extractBackupArchive(archivePath, workDir);
+        raw = extracted.raw;
+        mediaEntries = extracted.media;
+        fs.rmSync(archivePath, { force: true });
+      } else {
+        let body;
+        try {
+          body = await readJSONBody(req, RESTORE_BODY_LIMIT);
+        } catch (error) {
+          if (error.status === 413) throw fail(413, "The backup file is too large. The limit is 12 MB.");
+          throw error;
+        }
+        raw = isPlainObject(body.backup) ? body.backup : null;
+      }
+      const problem = restoreBackupProblem(raw);
+      if (problem) throw fail(400, problem);
+      const preview = await buildRestorePreview(raw, mediaEntries, admin);
+      sendJSON(req, res, 200, preview);
+      return;
+    } finally {
+      if (workDir) fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  }
+
   /* A reviewer loads a store backup back into the store. Accepts a .tar archive (database + media) or an older JSON backup. The current database is kept in data/backups/ first. */
   if (pathname === "/api/admin/restore" && method === "POST") {
     const admin = requireAdmin(req);
     if (!allow(`admin-restore:${admin.id}`, 12, 60 * 60 * 1000)) throw fail(429, "Slow down. Too many restore actions in the last hour.");
     const contentType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
     const isArchive = contentType === "application/x-tar" || contentType === "application/tar" || contentType === "application/octet-stream";
+    const headerPassword = String(req.headers["x-confirm-password"] || "");
+    /* Ask for the password again before the live store is replaced. Archive uploads send it in a header. */
+    if (isArchive) checkReviewerPassword(admin, headerPassword, "restore the store", "restore-confirm");
     let workDir = "";
     let mediaEntries = [];
     let raw = null;
@@ -5314,6 +5908,12 @@ async function handleApi(req, res, url) {
           if (error.status === 413) throw fail(413, "The backup file is too large. The limit is 12 MB.");
           throw error;
         }
+        checkReviewerPassword(
+          admin,
+          body.confirmPassword != null ? body.confirmPassword : headerPassword,
+          "restore the store",
+          "restore-confirm"
+        );
         raw = isPlainObject(body.backup) ? body.backup : null;
       }
       const problem = restoreBackupProblem(raw);
@@ -5358,7 +5958,7 @@ async function handleApi(req, res, url) {
           userId: me.id,
           createdAt: nowISO(),
           lastSeenAt: nowISO(),
-          expiresAt: Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000,
+          expiresAt: Date.now() + sessionMaxAgeMs(me),
           device: describeDevice(req)
         });
       }
@@ -5530,21 +6130,25 @@ async function handleApi(req, res, url) {
     if (target.role === "admin" && role === "user" && db.users.filter((user) => user.role === "admin").length <= 1) {
       throw fail(409, "Keep at least one reviewer.");
     }
+    checkReviewerPassword(admin, body.confirmPassword, "change reviewer access", "role-confirm");
     target.role = role;
     target.roleChangedAt = nowISO();
     target.roleChangedBy = admin.email;
+    /* The new role takes effect at once: end their sessions and pending sign-in codes. */
+    db.sessions = db.sessions.filter((session) => session.userId !== target.id);
+    db.reviewerLogins = (Array.isArray(db.reviewerLogins) ? db.reviewerLogins : []).filter((row) => row && row.userId !== target.id);
     if (role === "admin") {
       notifyUser(target.id, {
         kind: "account",
         title: "You are now a reviewer",
-        body: "You can open the admin panel from your account dialog or the phone menu.",
+        body: "You can open the admin panel from your account dialog or the phone menu. Sign in again first.",
         href: "#browse"
       });
     } else {
       notifyUser(target.id, {
         kind: "account",
         title: "Reviewer access removed",
-        body: "Your account is now a member account. Your saved list and submissions stay.",
+        body: "Your account is now a member account. Your saved list and submissions stay. Sign in again first.",
         href: "#library"
       });
     }
@@ -5573,6 +6177,7 @@ async function handleApi(req, res, url) {
       target.suspendedAt = nowISO();
       target.suspendedBy = admin.email;
       db.sessions = db.sessions.filter((session) => session.userId !== target.id);
+      db.reviewerLogins = (Array.isArray(db.reviewerLogins) ? db.reviewerLogins : []).filter((row) => row && row.userId !== target.id);
       logAdmin(admin, "user-suspend", `Suspended ${target.name} (${target.email}) and signed them out on every device`);
     } else {
       delete target.suspended;

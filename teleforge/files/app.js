@@ -215,7 +215,6 @@ const searchInput = $("#searchInput");
 const searchClear = $("#searchClear");
 const searchKbd = $("#searchKbd");
 const heroSearch = $("#heroSearch");
-const searchForm = $("#heroSearch");
 const siteHeader = $("#siteHeader");
 const menuToggle = $("#menuToggle");
 const mobileNav = $("#mobileNav");

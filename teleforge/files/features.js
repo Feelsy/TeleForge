@@ -92,6 +92,8 @@ let authReady = false;
 let authChecked = false;
 let pendingAfterAuth = null;
 let pendingAccountMode = "signin";
+/* Reviewer second sign-in step: { challenge, message } while the one-time code form is open. */
+let pendingReviewerLogin = null;
 let pendingAccountLead = "";
 let pendingAccountToken = "";
 let accountMode = "signin";
@@ -814,10 +816,6 @@ function openTelegramHandoffURL(openUrl, webFallback = "", useApp = false) {
   }
   /* The browser blocked the new tab. Go to the link in this tab. */
   window.location.href = openUrl;
-}
-
-function openTelegramHandoff(ext) {
-  openTelegramHandoffURL(telegramHandoffURL(ext), "", true);
 }
 
 /* Inside the Telegram Mini App, Add connects through the Mini App session. No link or bot chat is needed. */
@@ -5786,8 +5784,10 @@ async function loadPublished(prefetched) {
     const data = await (prefetched || apiFetch("extensions"));
     const list = Array.isArray(data.extensions) ? data.extensions : [];
     let changed = false;
+    const liveIds = new Set();
     list.forEach((pub) => {
       if (!pub || typeof pub.id !== "string" || !pub.name || !CATEGORIES.some((cat) => cat.id === pub.category)) return;
+      liveIds.add(pub.id);
       const mapped = publishedToExtension(pub);
       const index = EXTENSIONS.findIndex((item) => item.id === pub.id);
       if (index === -1) {
@@ -5795,8 +5795,16 @@ async function loadPublished(prefetched) {
         changed = true;
       } else if (EXTENSIONS[index].community) {
         EXTENSIONS[index] = mapped;
+        changed = true;
       }
     });
+    /* A community listing that a reviewer took down leaves the storefront at once. */
+    for (let i = EXTENSIONS.length - 1; i >= 0; i -= 1) {
+      if (EXTENSIONS[i].community && !liveIds.has(EXTENSIONS[i].id)) {
+        EXTENSIONS.splice(i, 1);
+        changed = true;
+      }
+    }
     publishedLoadFailed = false;
     if (typeof setHomeError === "function") setHomeError("");
     if (changed) {
@@ -5890,7 +5898,6 @@ const libraryNote = $("#libraryNote");
 const libraryAccount = $("#libraryAccount");
 const libraryPanelSaved = $("#libraryPanelSaved");
 const libraryPanelStats = $("#libraryPanelStats");
-const libraryTabsEl = $("#libraryTabs");
 const libraryTabButtons = $$("#libraryTabs [data-library-tab]");
 const libraryTitleEl = $("#libraryTitle");
 const statsContent = $("#statsContent");
@@ -5940,6 +5947,9 @@ const accountConfirmField = $("#accountConfirmField");
 const accPasswordLabel = $("#accPasswordLabel");
 const accPasswordHint = $("#accPasswordHint");
 const accPasswordConfirm = $("#accPasswordConfirm");
+const accountCodeField = $("#accountCodeField");
+const accCode = $("#accCode");
+const accountCodeResendBtn = $("#accountCodeResendBtn");
 const accountForgotRow = $("#accountForgotRow");
 const accountBackRow = $("#accountBackRow");
 const accountSuccessEl = $("#accountSuccess");
@@ -6600,7 +6610,7 @@ function renderFormMedia() {
     const label = item.type === "video" ? "Video" : "Photo";
     const thumb = item.type === "video"
       ? `<video src="${url}" muted playsinline preload="metadata" aria-hidden="true"></video><span class="media-kind">Video</span>`
-      : `<img src="${url}" alt="Showcase photo ${index + 1}">`;
+      : `<img src="${url}" alt="Showcase photo ${index + 1}" loading="lazy" decoding="async">`;
     return `
       <li class="media-item">
         <span class="media-thumb">${thumb}</span>
@@ -7462,7 +7472,8 @@ const ACCOUNT_COPY = {
   signup: { title: "Create your <em>account.</em>", submit: "Create account", busy: "Creating account…" },
   forgot: { title: "Reset your <em>password.</em>", lead: "Enter the email for your account. We will send you a link to choose a new password.", submit: "Send reset link", busy: "Sending…" },
   reset: { title: "Choose a new <em>password.</em>", lead: "Your reset link works once and expires 30 minutes after we send it.", submit: "Set new password", busy: "Saving…" },
-  invite: { title: "Join as a <em>reviewer.</em>", lead: "A reviewer invited you to help run the store. Choose a name and password to finish. You can then open the admin panel and review listings.", submit: "Create reviewer account", busy: "Creating account…" }
+  invite: { title: "Join as a <em>reviewer.</em>", lead: "A reviewer invited you to help run the store. Choose a name and password to finish. You can then open the admin panel and review listings.", submit: "Create reviewer account", busy: "Creating account…" },
+  code: { title: "Enter your <em>one-time code.</em>", lead: "Enter the 6-digit code we sent you to finish signing in.", submit: "Verify code", busy: "Checking code…" }
 };
 
 function accountLeadFor(mode) {
@@ -7474,6 +7485,10 @@ function accountLeadFor(mode) {
 
 function updateAccountNote() {
   if (!accountNoteEl) return;
+  if (accountMode === "code") {
+    accountNoteEl.textContent = "Reviewer accounts use a second step at sign-in. The 6-digit code works once and expires in 10 minutes. If you did not try to sign in, change your password.";
+    return;
+  }
   if (accountMode === "invite") {
     accountNoteEl.textContent = backend.mail
       ? "This invite link works once. Your name and password are all you need. You can change your password later from this window, or reset it by email if you forget it."
@@ -7492,7 +7507,7 @@ function setAccountError(message, fields) {
     accountSuccessEl.textContent = "";
     accountSuccessEl.hidden = true;
   }
-  [[accName, "name"], [accEmail, "email"], [accPassword, "password"], [accPasswordConfirm, "confirm"]].forEach(([input, key]) => {
+  [[accName, "name"], [accEmail, "email"], [accPassword, "password"], [accPasswordConfirm, "confirm"], [accCode, "code"]].forEach(([input, key]) => {
     if (!input) return;
     const invalid = Boolean(fields && fields[key]);
     if (invalid) input.setAttribute("aria-invalid", "true");
@@ -7513,7 +7528,8 @@ function setAccountSuccess(message) {
 }
 
 function setAccountMode(mode, token) {
-  const nextMode = ["signup", "forgot", "reset", "verify", "invite"].includes(mode) ? mode : "signin";
+  const nextMode = ["signup", "forgot", "reset", "verify", "invite", "code"].includes(mode) ? mode : "signin";
+  if (nextMode !== "code") pendingReviewerLogin = null;
   accountMode = nextMode;
   if (nextMode === "reset" && token) resetToken = String(token);
   if (nextMode === "invite" && token) inviteToken = String(token);
@@ -7522,6 +7538,7 @@ function setAccountMode(mode, token) {
   const forgot = nextMode === "forgot";
   const reset = nextMode === "reset";
   const invite = nextMode === "invite";
+  const codeStep = nextMode === "code";
   const tabs = nextMode === "signin" || signup;
   const copy = ACCOUNT_COPY[nextMode];
   accountAuthEyebrow.hidden = verify;
@@ -7539,9 +7556,11 @@ function setAccountMode(mode, token) {
   }
   accountTabs.hidden = !tabs;
   accountNameField.hidden = !(signup || invite);
-  accountEmailField.hidden = reset || invite;
-  accountPasswordField.hidden = forgot;
+  accountEmailField.hidden = reset || invite || codeStep;
+  accountPasswordField.hidden = forgot || codeStep;
   accountConfirmField.hidden = !(reset || invite);
+  if (accountCodeField) accountCodeField.hidden = !codeStep;
+  if (accCode) accCode.value = "";
   accountBackRow.hidden = tabs;
   accountForgotRow.hidden = nextMode !== "signin" || !backend.mail;
   accountTabSignin.classList.toggle("is-active", nextMode === "signin");
@@ -7549,7 +7568,8 @@ function setAccountMode(mode, token) {
   accountTabSignin.setAttribute("aria-pressed", String(nextMode === "signin"));
   accountTabSignup.setAttribute("aria-pressed", String(signup));
   accountTitle.innerHTML = copy.title;
-  if (!tabs) accountLead.textContent = copy.lead;
+  if (codeStep) accountLead.textContent = (pendingReviewerLogin && pendingReviewerLogin.message) || copy.lead;
+  else if (!tabs) accountLead.textContent = copy.lead;
   accountSubmitLabel.textContent = copy.submit;
   accPasswordLabel.textContent = reset ? "New password" : "Password";
   accPasswordHint.textContent = reset ? "Use 8 characters or more. Pick a password you do not use on other sites." : "Use 8 characters or more.";
@@ -7569,10 +7589,11 @@ function setAccountBusy(busy) {
   if (accountTabs) {
     accountTabs.querySelectorAll("button").forEach((btn) => { btn.disabled = busy; });
   }
-  ["#accountForgotBtn", "#accountBackBtn"].forEach((selector) => {
+  ["#accountForgotBtn", "#accountBackBtn", "#accountCodeResendBtn"].forEach((selector) => {
     const btn = $(selector);
     if (btn) btn.disabled = busy;
   });
+  if (accCode) accCode.disabled = busy;
 }
 
 function setPasswordError(message, field) {
@@ -8168,6 +8189,19 @@ async function resendVerificationFromForm() {
   }
 }
 
+function showReviewerCodeStep(data, prefix = "") {
+  pendingReviewerLogin = {
+    challenge: data && data.challenge ? String(data.challenge) : "",
+    message: `${prefix}${(data && data.message) || "Enter the 6-digit one-time code to finish signing in."}`
+  };
+  if (accountDialog && accountDialog.open) {
+    setAccountMode("code");
+    if (accCode) accCode.focus({ preventScroll: true });
+  } else {
+    openAccountDialog({ mode: "code" });
+  }
+}
+
 function openAccountDialog({ mode = "signin", after = null, lead = "", token = "" } = {}) {
   closeMobileNav();
   if (!backend.available) {
@@ -8207,7 +8241,7 @@ function openAccountDialog({ mode = "signin", after = null, lead = "", token = "
     loadAccountDevices();
   } else {
     setAccountMode(mode, token);
-    if (!resetView && mode !== "forgot" && mode !== "verify") accountLead.textContent = lead || accountLeadFor(mode);
+    if (!resetView && mode !== "forgot" && mode !== "verify" && mode !== "code") accountLead.textContent = lead || accountLeadFor(mode);
     accountAuthView.hidden = false;
     accountSignedInView.hidden = true;
   }
@@ -8220,6 +8254,7 @@ function openAccountDialog({ mode = "signin", after = null, lead = "", token = "
     return;
   }
   if (showSignedIn) $("#accountSignOut").focus({ preventScroll: true });
+  else if (mode === "code" && accCode) accCode.focus({ preventScroll: true });
   else if (mode === "invite") accName.focus({ preventScroll: true });
   else if (mode === "reset") accPassword.focus({ preventScroll: true });
   else if (mode === "forgot") accEmail.focus({ preventScroll: true });
@@ -8255,7 +8290,7 @@ function refreshAccountDialogCheck() {
     return;
   }
   setAccountMode(mode, pendingAccountToken || "");
-  if (!resetView && mode !== "forgot" && mode !== "verify") accountLead.textContent = pendingAccountLead || accountLeadFor(mode);
+  if (!resetView && mode !== "forgot" && mode !== "verify" && mode !== "code") accountLead.textContent = pendingAccountLead || accountLeadFor(mode);
   accountAuthView.hidden = false;
   accountSignedInView.hidden = true;
   accountDialog.scrollTop = 0;
@@ -8263,6 +8298,7 @@ function refreshAccountDialogCheck() {
   if (mode === "invite") focusEl = accName;
   else if (mode === "reset") focusEl = accPassword;
   else if (mode === "forgot") focusEl = accEmail;
+  else if (mode === "code") focusEl = accCode;
   if (focusEl) focusEl.focus({ preventScroll: true });
 }
 
@@ -8304,6 +8340,10 @@ async function handleVerifyLink(token) {
   clearVerifyQuery();
   try {
     const data =     await apiFetch("auth/verify", { method: "POST", body: { token, timezone: browserTimeZone() } });
+    if (data && data.secondStep === "email") {
+      showReviewerCodeStep(data, "Email verified. ");
+      return;
+    }
     await finishSignIn(data, "verify");
   } catch (error) {
     const message = error.message || "This verification link is invalid or has expired. Sign in and ask for a new link.";
@@ -8381,6 +8421,39 @@ async function handleAccountSubmit(event) {
     return;
   }
 
+  if (mode === "code") {
+    const challenge = pendingReviewerLogin && pendingReviewerLogin.challenge;
+    const code = (accCode ? accCode.value : "").replace(/\D+/g, "");
+    if (!challenge) {
+      setAccountMode("signin");
+      setAccountError("Your sign-in expired. Sign in again to get a new code.");
+      return;
+    }
+    if (!/^\d{6}$/.test(code)) {
+      setAccountError("Enter the 6-digit code from your email.", { code: "Enter the 6-digit code." });
+      if (accCode) accCode.focus();
+      return;
+    }
+    setAccountError("");
+    setAccountBusy(true);
+    try {
+      const data = await apiFetch("auth/login/code", { method: "POST", body: { challenge, code, timezone: browserTimeZone() } });
+      pendingReviewerLogin = null;
+      await finishSignIn(data, "signin");
+    } catch (error) {
+      if (error.code === "login_expired") {
+        setAccountMode("signin");
+        setAccountError(error.message || "Your sign-in code expired. Sign in again to get a new code.");
+        accEmail.focus();
+      } else {
+        setAccountError(error.message || "That code is not correct. Try again.", error.fields);
+      }
+    } finally {
+      setAccountBusy(false);
+    }
+    return;
+  }
+
   if (mode === "invite") {
     const inviteName = accName.value.trim();
     if (inviteName.length < 2) fields.name = "Enter your name.";
@@ -8396,6 +8469,14 @@ async function handleAccountSubmit(event) {
     setAccountBusy(true);
     try {
       const data = await apiFetch("auth/invite/accept", { method: "POST", body: { token: inviteToken, name: inviteName, password, timezone: browserTimeZone() } });
+      if (data && data.secondStep === "email") {
+        inviteToken = "";
+        clearInviteQuery();
+        accPassword.value = "";
+        if (accPasswordConfirm) accPasswordConfirm.value = "";
+        showReviewerCodeStep(data, "Your reviewer account is ready. ");
+        return;
+      }
       await finishSignIn(data, "invite");
     } catch (error) {
       setAccountError(error.message || "Could not use this invite. Ask a reviewer for a new link.", error.fields);
@@ -8418,6 +8499,14 @@ async function handleAccountSubmit(event) {
     setAccountBusy(true);
     try {
       const data = await apiFetch("auth/reset", { method: "POST", body: { token: resetToken, password, timezone: browserTimeZone() } });
+      if (data && data.secondStep === "email") {
+        resetToken = "";
+        clearResetQuery();
+        accPassword.value = "";
+        if (accPasswordConfirm) accPasswordConfirm.value = "";
+        showReviewerCodeStep(data);
+        return;
+      }
       await finishSignIn(data, "reset");
     } catch (error) {
       setAccountError(error.message || "Could not set your new password. Try again.", error.fields);
@@ -8446,6 +8535,12 @@ async function handleAccountSubmit(event) {
       accPassword.value = "";
       if (accPasswordConfirm) accPasswordConfirm.value = "";
       showVerifyView(data.email || email);
+      return;
+    }
+    if (!signup && data && data.secondStep === "email") {
+      accPassword.value = "";
+      if (accPasswordConfirm) accPasswordConfirm.value = "";
+      showReviewerCodeStep(data);
       return;
     }
     await finishSignIn(data, accountMode);
@@ -10732,8 +10827,18 @@ const panelListingMediaInput = $("#panelListingMediaInput");
 const panelMediaProgressEl = $("#panelListingMediaProgress");
 const panelRestoreDialog = $("#panelRestoreDialog");
 const panelRestoreFile = $("#panelRestoreFile");
+const panelRestorePassword = $("#panelRestorePassword");
+const panelRoleDialog = $("#panelRoleDialog");
+const panelRoleForm = $("#panelRoleForm");
+const panelRolePassword = $("#panelRolePassword");
+const panelRoleError = $("#panelRoleError");
+const panelRoleLead = $("#panelRoleLead");
+let pendingRoleChange = null;
+let panelRoleBusy = false;
 let panelRestoreBackup = null;
 let panelRestoreArchive = null;
+let panelRestorePreview = null;
+let panelRestorePreviewSeq = 0;
 let panelRestoreBusy = false;
 let adminPanelData = null;
 let adminPanelTab = "overview";
@@ -10912,17 +11017,164 @@ function setPanelRestoreError(message) {
   el.hidden = !message;
 }
 
+function setPanelRestoreConfirm(disabled, label = "Restore backup") {
+  const confirmBtn = $("#panelRestoreConfirm");
+  if (!confirmBtn) return;
+  confirmBtn.disabled = Boolean(disabled);
+  confirmBtn.textContent = label;
+  confirmBtn.classList.remove("is-loading");
+  confirmBtn.removeAttribute("aria-busy");
+}
+
+const RESTORE_PREVIEW_FIELD_LABELS = {
+  name: "name", email: "email", role: "role", suspended: "suspension", verified: "email check", password: "password",
+  ref: "reference", category: "category", pitch: "pitch", link: "link", publishedAt: "publish date", media: "showcase files"
+};
+
+function restorePreviewFieldText(fields, changes) {
+  return (Array.isArray(fields) ? fields : []).map((field) => {
+    const label = RESTORE_PREVIEW_FIELD_LABELS[field] || field;
+    const change = changes && changes[field];
+    if (!change || field === "password" || field === "pitch" || field === "link") return label;
+    const from = String(change.from == null ? "" : change.from).slice(0, 80);
+    const to = String(change.to == null ? "" : change.to).slice(0, 80);
+    return `${label} (${from} → ${to})`;
+  }).join(", ");
+}
+
+function restorePreviewLine(mark, tone, title, detail) {
+  return `<li><span class="restore-preview-mark restore-preview-mark--${tone}" aria-hidden="true">${mark}</span><span class="restore-preview-item"><strong>${escapeHTML(title || "Untitled")}</strong>${detail ? `<small>${escapeHTML(detail)}</small>` : ""}</span></li>`;
+}
+
+function restorePreviewUserLine(mark, tone, user, extra) {
+  const role = user.role === "admin" ? "reviewer" : "user";
+  const detail = [user.email || "No email", role, user.suspended ? "suspended" : "", user.verified === false ? "email not verified" : "", extra || ""].filter(Boolean).join(" · ");
+  return restorePreviewLine(mark, tone, user.name || user.email || "Unnamed account", detail);
+}
+
+function renderPanelRestorePreview(preview) {
+  const el = $("#panelRestorePreview");
+  if (!el) return;
+  if (!preview || !preview.ok) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  const accounts = preview.accounts || {};
+  const listings = preview.listings || {};
+  const media = preview.media || {};
+  const reviewers = preview.reviewerAccess || {};
+  const subs = preview.submissions || {};
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const countPair = (before, after) => `${Number(before) || 0} → ${Number(after) || 0}`;
+  const changeSummary = (added, removed, changed) => {
+    const parts = [];
+    if (added) parts.push(`${added} added`);
+    if (removed) parts.push(`${removed} removed`);
+    if (changed) parts.push(`${changed} changed`);
+    return parts.length ? parts.join(" · ") : "No changes";
+  };
+  const listHTML = (items, label) => `<ul class="restore-preview-list" aria-label="${escapeHTML(label)}">${items.join("")}</ul>`;
+
+  const accountItems = [];
+  list(accounts.added).forEach((user) => accountItems.push(restorePreviewUserLine("+", "add", user, "added from the backup")));
+  list(accounts.removed).forEach((user) => accountItems.push(restorePreviewUserLine("−", "remove", user, "not in this backup")));
+  list(accounts.changed).forEach((user) => accountItems.push(restorePreviewUserLine("~", "change", user, restorePreviewFieldText(user.fields, user.changes))));
+  const accountsBody = accountItems.length
+    ? listHTML(accountItems, "Account changes")
+    : `<p class="restore-preview-empty">No account records change. The same accounts stay.</p>`;
+
+  const listingItems = [];
+  list(listings.added).forEach((item) => listingItems.push(restorePreviewLine("+", "add", item.name || item.id, `${item.id}${item.category ? ` · ${item.category}` : ""} · added from the backup`)));
+  list(listings.removed).forEach((item) => listingItems.push(restorePreviewLine("−", "remove", item.name || item.id, `${item.id}${item.category ? ` · ${item.category}` : ""} · not in this backup`)));
+  list(listings.changed).forEach((item) => listingItems.push(restorePreviewLine("~", "change", item.name || item.id, `${item.id}${item.category ? ` · ${item.category}` : ""} · ${restorePreviewFieldText(item.fields, item.changes)}`)));
+  const listingsBody = listingItems.length
+    ? listHTML(listingItems, "Live listing changes")
+    : `<p class="restore-preview-empty">No live listing changes. The same live listings stay.</p>`;
+
+  let mediaBody = "";
+  if (media.mode === "json") {
+    mediaBody = `<p class="restore-preview-empty">Showcase files stay as they are. JSON backups do not hold media files.</p>`;
+  } else {
+    const mediaItems = [];
+    const added = list(media.added);
+    const replaced = list(media.replaced);
+    const kept = list(media.kept);
+    added.forEach((file) => mediaItems.push(restorePreviewLine("+", "add", file.filename, `new from the backup · ${panelBytes(file.size)}`)));
+    replaced.forEach((file) => mediaItems.push(restorePreviewLine("~", "change", file.filename, `replaced by the backup · ${panelBytes(file.previousSize)} → ${panelBytes(file.size)}`)));
+    kept.forEach((file) => mediaItems.push(restorePreviewLine("=", "keep", file.filename, `not in this backup · stays on the server · ${panelBytes(file.size)}`)));
+    if (mediaItems.length) mediaBody = listHTML(mediaItems, "Showcase file changes");
+    else mediaBody = `<p class="restore-preview-empty">No showcase files will be added or replaced.</p>`;
+  }
+  const mediaSubParts = [];
+  if (media.mode !== "json") {
+    if (list(media.added).length) mediaSubParts.push(`${list(media.added).length} added`);
+    if (list(media.replaced).length) mediaSubParts.push(`${list(media.replaced).length} replaced`);
+    if (media.unchangedCount) mediaSubParts.push(`${Number(media.unchangedCount) || 0} unchanged`);
+    if (list(media.kept).length) mediaSubParts.push(`${list(media.kept).length} stay on the server`);
+  }
+
+  const reviewerItems = [];
+  const you = reviewers.you || {};
+  if (you.email || you.name) {
+    const youExtra = `you stay signed in as a reviewer${you.addedBack ? " · added back because this account is not in the backup" : ""}`;
+    reviewerItems.push(restorePreviewUserLine("✓", "keep", you, youExtra));
+  }
+  list(reviewers.added).forEach((user) => reviewerItems.push(restorePreviewUserLine("+", "add", user, "gains reviewer access")));
+  list(reviewers.removed).forEach((user) => reviewerItems.push(restorePreviewUserLine("−", "remove", user, "loses reviewer access")));
+  const reviewerNote = Number(reviewers.backupReviewers) === 0
+    ? `<p class="restore-preview-note">This backup has no active reviewer account. You keep reviewer access so you can check the result and undo it.</p>`
+    : "";
+  const reviewerEmpty = !list(reviewers.added).length && !list(reviewers.removed).length
+    ? `<p class="restore-preview-empty">No other reviewer access changes.</p>`
+    : "";
+
+  const subBits = [];
+  if (list(subs.added).length) subBits.push(`${list(subs.added).length} added`);
+  if (list(subs.removed).length) subBits.push(`${list(subs.removed).length} removed`);
+  if (list(subs.statusChanged).length) subBits.push(`${list(subs.statusChanged).length} status change${list(subs.statusChanged).length === 1 ? "" : "s"}`);
+  const subExtra = `<p class="restore-preview-extra"><strong>Submissions:</strong> ${countPair(subs.before, subs.after)}${subBits.length ? ` (${subBits.join(", ")})` : ""}.</p>`;
+
+  el.innerHTML = `<div class="restore-preview-head"><strong>What will change</strong><span>Live store → after restore</span></div>
+    <div class="restore-preview-grid">
+      <section class="restore-preview-card" data-restore-preview="accounts">
+        <div class="restore-preview-card-head"><h3>Accounts</h3><span class="restore-preview-count">${escapeHTML(countPair(accounts.before, accounts.after))}</span></div>
+        <p class="restore-preview-sub">${escapeHTML(changeSummary(list(accounts.added).length, list(accounts.removed).length, list(accounts.changed).length))}</p>
+        ${accountsBody}
+      </section>
+      <section class="restore-preview-card" data-restore-preview="listings">
+        <div class="restore-preview-card-head"><h3>Live listings</h3><span class="restore-preview-count">${escapeHTML(countPair(listings.before, listings.after))}</span></div>
+        <p class="restore-preview-sub">${escapeHTML(changeSummary(list(listings.added).length, list(listings.removed).length, list(listings.changed).length))}</p>
+        ${listingsBody}
+      </section>
+      <section class="restore-preview-card" data-restore-preview="media">
+        <div class="restore-preview-card-head"><h3>Media files</h3><span class="restore-preview-count">${escapeHTML(countPair(media.before, media.after))}</span></div>
+        <p class="restore-preview-sub">${escapeHTML(media.mode === "json" ? "Media stays as it is" : (mediaSubParts.join(" · ") || "No showcase file changes"))}</p>
+        ${mediaBody}
+      </section>
+      <section class="restore-preview-card" data-restore-preview="reviewers">
+        <div class="restore-preview-card-head"><h3>Reviewer access</h3><span class="restore-preview-count">${escapeHTML(countPair(reviewers.before, reviewers.after))}</span></div>
+        <p class="restore-preview-sub">${escapeHTML(`${Number(reviewers.before) || 0} active reviewer${Number(reviewers.before) === 1 ? "" : "s"} now · ${Number(reviewers.after) || 0} after restore`)}</p>
+        ${reviewerItems.length ? listHTML(reviewerItems, "Reviewer access changes") : ""}
+        ${reviewerNote}
+        ${reviewerEmpty}
+        <p class="restore-preview-sub">Other signed-in sessions come from the backup. Your current session stays signed in.</p>
+      </section>
+    </div>
+    ${subExtra}`;
+  el.hidden = false;
+}
+
 function resetPanelRestore() {
+  panelRestorePreviewSeq += 1;
   panelRestoreBackup = null;
   panelRestoreArchive = null;
+  panelRestorePreview = null;
   panelRestoreBusy = false;
+  if (panelRestorePassword) panelRestorePassword.value = "";
   setPanelRestoreError("");
-  const confirmBtn = $("#panelRestoreConfirm");
-  if (confirmBtn) {
-    confirmBtn.disabled = true;
-    confirmBtn.textContent = "Restore backup";
-    confirmBtn.classList.remove("is-loading");
-  }
+  renderPanelRestorePreview(null);
+  setPanelRestoreConfirm(true);
 }
 
 function openPanelRestoreDialog(fileName, backup, problem, archive = null) {
@@ -10940,16 +11192,80 @@ function openPanelRestoreDialog(fileName, backup, problem, archive = null) {
       summary.innerHTML = `File <strong>${escapeHTML(safeName)}</strong> holds ${plural(backup.users.length, "account", "accounts")} (${reviewers} reviewer${reviewers === 1 ? "" : "s"}), ${plural(count(backup.published), "live listing", "live listings")}, ${plural(count(backup.submissions), "submission", "submissions")}, ${plural(count(backup.saved), "saved entry", "saved entries")}, and ${plural(count(backup.issueReports), "bug report", "bug reports")}.`;
     }
   }
-  const confirmBtn = $("#panelRestoreConfirm");
-  if (confirmBtn) {
-    confirmBtn.disabled = Boolean(problem) || (!backup && !archive) || panelRestoreBusy;
-    confirmBtn.textContent = "Restore backup";
-    confirmBtn.classList.remove("is-loading");
+  panelRestorePreview = null;
+  const previewEl = $("#panelRestorePreview");
+  if (previewEl) {
+    previewEl.hidden = true;
+    previewEl.innerHTML = "";
   }
+  setPanelRestoreConfirm(true);
   setPanelRestoreError(problem || "");
   if (panelRestoreDialog) {
     openDialog(panelRestoreDialog);
     panelRestoreDialog.scrollTop = 0;
+  }
+}
+
+async function fetchRestorePreview(file, isArchive, raw) {
+  if (!isArchive) return apiFetch("admin/restore/preview", { method: "POST", body: { backup: raw } });
+  let response;
+  try {
+    response = await fetch("/api/admin/restore/preview", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { Accept: "application/json", "Content-Type": "application/x-tar", "X-Requested-With": "telestore" },
+      body: file
+    });
+  } catch (networkError) {
+    throw new Error("Cannot reach the TeleForge server. Check your connection and try again.");
+  }
+  let parsed = null;
+  try {
+    parsed = await response.json();
+  } catch (parseError) {
+    parsed = null;
+  }
+  if (!response.ok) {
+    const error = new Error((parsed && parsed.error) || `The server answered with an error (${response.status}).`);
+    error.status = response.status;
+    throw error;
+  }
+  return parsed || {};
+}
+
+async function loadRestorePreview(file, isArchive, raw) {
+  const seq = ++panelRestorePreviewSeq;
+  panelRestorePreview = null;
+  const previewEl = $("#panelRestorePreview");
+  if (previewEl) {
+    previewEl.hidden = false;
+    previewEl.innerHTML = `<p class="restore-preview-loading">Checking what will change…</p>`;
+  }
+  setPanelRestoreConfirm(true, "Checking backup…");
+  setPanelRestoreError("");
+  try {
+    const preview = await fetchRestorePreview(file, isArchive, raw);
+    if (seq !== panelRestorePreviewSeq) return;
+    if (!preview || preview.ok !== true) throw new Error("The server could not check what this backup will change. Try again.");
+    panelRestorePreview = preview;
+    renderPanelRestorePreview(preview);
+    setPanelRestoreConfirm(!(panelRestoreDialog && panelRestoreDialog.open) || panelRestoreBusy);
+  } catch (error) {
+    if (seq !== panelRestorePreviewSeq) return;
+    if (error.status === 401 || error.status === 403) {
+      if (panelRestoreDialog && panelRestoreDialog.open) panelRestoreDialog.close();
+      resetPanelRestore();
+      adminPanelDialog.close();
+      handleSessionLost();
+      return;
+    }
+    panelRestorePreview = null;
+    if (previewEl) {
+      previewEl.hidden = true;
+      previewEl.innerHTML = "";
+    }
+    setPanelRestoreConfirm(true);
+    setPanelRestoreError(error.message || "Could not check what this backup will change. Try again.");
   }
 }
 
@@ -10972,6 +11288,7 @@ async function handleRestoreFilePick() {
     }
     panelRestoreArchive = file;
     openPanelRestoreDialog(file.name, null, "", file);
+    await loadRestorePreview(file, true, null);
     return;
   }
   if (!name.endsWith(".json") && mime !== "application/json") {
@@ -10992,10 +11309,17 @@ async function handleRestoreFilePick() {
   const problem = restoreBackupProblem(raw);
   if (!problem) panelRestoreBackup = raw;
   openPanelRestoreDialog(file.name, problem ? null : raw, problem);
+  if (!problem) await loadRestorePreview(file, false, raw);
 }
 
 async function confirmPanelRestore() {
-  if (panelRestoreBusy || (!panelRestoreBackup && !panelRestoreArchive)) return;
+  if (panelRestoreBusy || !panelRestorePreview || panelRestorePreview.ok !== true || (!panelRestoreBackup && !panelRestoreArchive)) return;
+  const password = panelRestorePassword ? panelRestorePassword.value : "";
+  if (!password) {
+    setPanelRestoreError("Enter your password again to restore the store.");
+    if (panelRestorePassword) panelRestorePassword.focus();
+    return;
+  }
   panelRestoreBusy = true;
   const confirmBtn = $("#panelRestoreConfirm");
   if (confirmBtn) {
@@ -11013,7 +11337,7 @@ async function confirmPanelRestore() {
         response = await fetch("/api/admin/restore", {
           method: "POST",
           credentials: "same-origin",
-          headers: { Accept: "application/json", "Content-Type": "application/x-tar", "X-Requested-With": "telestore" },
+          headers: { Accept: "application/json", "Content-Type": "application/x-tar", "X-Requested-With": "telestore", "X-Confirm-Password": password },
           body: panelRestoreArchive
         });
       } catch (networkError) {
@@ -11032,7 +11356,7 @@ async function confirmPanelRestore() {
       }
       data = parsed || {};
     } else {
-      data = await apiFetch("admin/restore", { method: "POST", body: { backup: panelRestoreBackup } });
+      data = await apiFetch("admin/restore", { method: "POST", body: { backup: panelRestoreBackup, confirmPassword: password } });
     }
     if (panelRestoreDialog && panelRestoreDialog.open) panelRestoreDialog.close();
     resetPanelRestore();
@@ -11059,14 +11383,12 @@ async function confirmPanelRestore() {
       return;
     }
     panelRestoreBusy = false;
-    const btn = $("#panelRestoreConfirm");
-    if (btn) {
-      btn.disabled = false;
-      btn.classList.remove("is-loading");
-      btn.removeAttribute("aria-busy");
-      btn.textContent = "Restore backup";
-    }
+    setPanelRestoreConfirm(!(panelRestorePreview && panelRestorePreview.ok === true));
     setPanelRestoreError(error.message || "The backup was not restored. Try again.");
+    if (error.fields && error.fields.confirmPassword && panelRestorePassword) {
+      panelRestorePassword.focus();
+      panelRestorePassword.select();
+    }
   }
 }
 
@@ -11883,29 +12205,87 @@ async function loadAdminPanel(options = {}) {
   }
 }
 
-async function setAdminUserRole(userId, role, button) {
+function setPanelRoleError(message) {
+  if (!panelRoleError) return;
+  panelRoleError.textContent = message || "";
+  panelRoleError.hidden = !message;
+}
+
+function openPanelRoleDialog(button) {
+  const userId = button && button.dataset ? button.dataset.panelUserId : "";
+  const role = button && button.dataset ? button.dataset.panelRole : "";
+  if (!userId || !role || !panelRoleDialog) return;
+  const user = ((adminPanelData && adminPanelData.users) || []).find((item) => item.id === userId) || {};
+  const name = user.name || user.email || "this account";
+  pendingRoleChange = { userId, role, button };
+  if (panelRoleLead) {
+    panelRoleLead.textContent = role === "admin"
+      ? `Make ${name} a reviewer. They can open the admin panel and change the store. Their current sessions end at once.`
+      : `Remove reviewer access from ${name}. Their current sessions end at once.`;
+  }
+  if (panelRolePassword) panelRolePassword.value = "";
+  setPanelRoleError("");
+  openDialog(panelRoleDialog);
+  if (panelRolePassword) panelRolePassword.focus({ preventScroll: true });
+}
+
+function closePanelRoleDialog() {
+  pendingRoleChange = null;
+  panelRoleBusy = false;
+  if (panelRoleDialog && panelRoleDialog.open) panelRoleDialog.close();
+}
+
+async function setAdminUserRole(userId, role, button, password) {
   if (!userId || !role || adminPanelBusy) return;
   adminPanelBusy = true;
+  panelRoleBusy = true;
+  const confirmBtn = $("#panelRoleConfirm");
+  if (confirmBtn) {
+    confirmBtn.disabled = true;
+    confirmBtn.classList.add("is-loading");
+    confirmBtn.setAttribute("aria-busy", "true");
+  }
   if (button) {
     button.disabled = true;
     button.classList.add("is-loading");
   }
   try {
-    const data = await apiFetch(`admin/users/${encodeURIComponent(userId)}/role`, { method: "POST", body: { role } });
+    const data = await apiFetch(`admin/users/${encodeURIComponent(userId)}/role`, { method: "POST", body: { role, confirmPassword: password } });
     adminPanelPending = null;
     adminPanelData = data;
+    closePanelRoleDialog();
     renderAdminPanel();
-    showToast(role === "admin" ? "Reviewer access granted" : "Reviewer access removed");
+    showToast(role === "admin" ? "Reviewer access granted. Their sessions ended." : "Reviewer access removed. Their sessions ended.");
   } catch (error) {
     if (error.status === 401 || error.status === 403) {
+      closePanelRoleDialog();
       adminPanelDialog.close();
       handleSessionLost();
       return;
     }
-    showToast(error.message || "Could not change the role. Try again.");
+    const message = error.message || "Could not change the role. Try again.";
+    if (panelRoleDialog && panelRoleDialog.open) {
+      setPanelRoleError(message);
+      if (panelRolePassword && error.fields && error.fields.confirmPassword) {
+        panelRolePassword.focus();
+        panelRolePassword.select();
+      }
+    } else {
+      showToast(message);
+    }
     renderAdminPanel();
   } finally {
     adminPanelBusy = false;
+    panelRoleBusy = false;
+    if (confirmBtn) {
+      confirmBtn.disabled = false;
+      confirmBtn.classList.remove("is-loading");
+      confirmBtn.removeAttribute("aria-busy");
+    }
+    if (button) {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+    }
   }
 }
 
@@ -12156,6 +12536,8 @@ async function takeDownListing(ref, button) {
     applyAdminView(data);
     showToast("Listing taken down. The builder got your note.");
     await loadAdminPanel();
+    try { await loadPublished(); } catch (error) { /* the panel data is already fresh */ }
+    if (typeof route === "function") route();
   } catch (error) {
     if (error.status === 401 || error.status === 403) {
       adminPanelDialog.close();
@@ -12182,7 +12564,7 @@ function fillPanelListingMedia() {
       const label = item.type === "video" ? "Video" : "Photo";
       const thumb = item.type === "video"
         ? `<video src="${url}" muted playsinline preload="metadata" aria-hidden="true"></video><span class="media-kind">Video</span>`
-        : `<img src="${url}" alt="Showcase photo ${index + 1}">`;
+        : `<img src="${url}" alt="Showcase photo ${index + 1}" loading="lazy" decoding="async">`;
       return `
       <li class="media-item">
         <span class="media-thumb">${thumb}</span>
@@ -14645,12 +15027,6 @@ function onDocumentClick(event) {
     return;
   }
 
-  if (target.closest("[data-close-footprint]")) {
-    const footprintDialog = footprintEl();
-    if (footprintDialog && footprintDialog.open) footprintDialog.close();
-    return;
-  }
-
   if (target.closest("[data-footprint-measure]")) {
     measureFootprint();
     return;
@@ -14800,7 +15176,7 @@ function onDocumentClick(event) {
 
   const panelRoleBtn = target.closest("[data-panel-role]");
   if (panelRoleBtn) {
-    setAdminUserRole(panelRoleBtn.dataset.panelUserId, panelRoleBtn.dataset.panelRole, panelRoleBtn);
+    openPanelRoleDialog(panelRoleBtn);
     return;
   }
 
@@ -15235,6 +15611,7 @@ function wireAccount() {
   });
   accountDialog.addEventListener("close", () => {
     pendingAfterAuth = null;
+    pendingReviewerLogin = null;
     if (accountPasswordView && !accountPasswordView.hidden) {
       accountSignedInMain.hidden = false;
       accountPasswordView.hidden = true;
@@ -15270,6 +15647,36 @@ function wireAccount() {
     accEmail.focus({ preventScroll: true });
   });
   if (accountResendBtn) accountResendBtn.addEventListener("click", resendVerificationFromForm);
+  if (accountCodeResendBtn) {
+    accountCodeResendBtn.addEventListener("click", async () => {
+      if (!pendingReviewerLogin || !pendingReviewerLogin.challenge || accountCodeResendBtn.disabled) return;
+      const challenge = pendingReviewerLogin.challenge;
+      accountCodeResendBtn.disabled = true;
+      accountCodeResendBtn.classList.add("is-loading");
+      setAccountError("");
+      try {
+        const data = await apiFetch("auth/login/code/resend", { method: "POST", body: { challenge, timezone: browserTimeZone() } });
+        pendingReviewerLogin = {
+          challenge: data.challenge || challenge,
+          message: data.message || "We sent a new code. Check your email."
+        };
+        setAccountMode("code");
+        setAccountSuccess(data.message || "We sent a new code. Check your email.");
+        if (accCode) accCode.focus({ preventScroll: true });
+      } catch (error) {
+        if (error.code === "login_expired") {
+          setAccountMode("signin");
+          setAccountError(error.message || "Your sign-in expired. Sign in again to get a new code.");
+          accEmail.focus();
+        } else {
+          setAccountError(error.message || "Could not send a new code. Try again.");
+        }
+      } finally {
+        accountCodeResendBtn.disabled = false;
+        accountCodeResendBtn.classList.remove("is-loading");
+      }
+    });
+  }
   if (accountChangePasswordBtn) accountChangePasswordBtn.addEventListener("click", () => showPasswordView(true));
   if (passwordCancel) passwordCancel.addEventListener("click", () => showPasswordView(false));
   if (passwordForm) passwordForm.addEventListener("submit", handlePasswordSubmit);
@@ -15307,11 +15714,12 @@ function wireAccount() {
   $("#accountBackBtn").addEventListener("click", () => {
     resetToken = "";
     inviteToken = "";
+    pendingReviewerLogin = null;
     setAccountMode("signin");
     accountLead.textContent = ACCOUNT_LEAD_DEFAULT;
     accEmail.focus({ preventScroll: true });
   });
-  [accName, accEmail, accPassword, accPasswordConfirm].forEach((input) => {
+  [accName, accEmail, accPassword, accPasswordConfirm, accCode].forEach((input) => {
     if (!input) return;
     input.addEventListener("input", () => {
       setAccountError("");
@@ -15396,6 +15804,45 @@ function wireAccount() {
     panelRestoreDialog.addEventListener("close", resetPanelRestore);
     const restoreConfirm = $("#panelRestoreConfirm");
     if (restoreConfirm) restoreConfirm.addEventListener("click", confirmPanelRestore);
+    if (panelRestorePassword) {
+      panelRestorePassword.addEventListener("input", () => {
+        const errorBox = $("#panelRestoreError");
+        if (errorBox && !errorBox.hidden) setPanelRestoreError("");
+      });
+    }
+  }
+  if (panelRoleDialog) {
+    const roleClose = $("#panelRoleClose");
+    if (roleClose) roleClose.addEventListener("click", closePanelRoleDialog);
+    panelRoleDialog.addEventListener("click", (event) => {
+      if (event.target === panelRoleDialog) closePanelRoleDialog();
+    });
+    panelRoleDialog.addEventListener("close", () => {
+      pendingRoleChange = null;
+      panelRoleBusy = false;
+    });
+    panelRoleDialog.querySelectorAll("[data-close-panel-role]").forEach((btn) => {
+      btn.addEventListener("click", closePanelRoleDialog);
+    });
+    if (panelRoleForm) {
+      panelRoleForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (!pendingRoleChange || panelRoleBusy) return;
+        const password = panelRolePassword ? panelRolePassword.value : "";
+        if (!password) {
+          setPanelRoleError("Enter your password again to change reviewer access.");
+          if (panelRolePassword) panelRolePassword.focus();
+          return;
+        }
+        setPanelRoleError("");
+        setAdminUserRole(pendingRoleChange.userId, pendingRoleChange.role, pendingRoleChange.button, password);
+      });
+    }
+    if (panelRolePassword) {
+      panelRolePassword.addEventListener("input", () => {
+        if (panelRoleError && !panelRoleError.hidden) setPanelRoleError("");
+      });
+    }
   }
   if (panelRestoreFile) panelRestoreFile.addEventListener("change", handleRestoreFilePick);
   adminDialog.addEventListener("click", (event) => {

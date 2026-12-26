@@ -53,9 +53,9 @@
   <link rel="icon" href="favicon.svg?v=5" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=4">
   <noscript><link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="styles.css?v=101">
-  <script defer src="app.js?v=17"></script>
-  <script defer src="features.js?v=109"></script>
+  <link rel="stylesheet" href="styles.css?v=106">
+  <script defer src="app.js?v=18"></script>
+  <script defer src="features.js?v=113"></script>
 </head>
 <body id="top">
 
@@ -1205,6 +1205,12 @@ TELEGRAM_WEBHOOK_SECRET=pick-a-long-random-secret</code></pre>
           <p class="field-hint" id="accPasswordHint">Use 8 characters or more.</p>
           <p class="account-forgot-row" id="accountForgotRow"><button class="link-btn" type="button" id="accountForgotBtn">Forgot password?</button></p>
         </div>
+        <div class="field" id="accountCodeField" hidden>
+          <label for="accCode">One-time code</label>
+          <input id="accCode" name="code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code">
+          <p class="field-hint" id="accCodeHint">Enter the 6-digit code from your email. It works once and expires in 10 minutes.</p>
+          <p class="account-forgot-row" id="accountCodeResendRow"><button class="link-btn" type="button" id="accountCodeResendBtn">Send a new code</button></p>
+        </div>
         <div class="field" id="accountConfirmField" hidden>
           <label for="accPasswordConfirm">Confirm new password</label>
           <input id="accPasswordConfirm" name="password-confirm" type="password" maxlength="200" autocomplete="new-password" placeholder="Type the password again">
@@ -1470,14 +1476,42 @@ TELEGRAM_WEBHOOK_SECRET=pick-a-long-random-secret</code></pre>
     <h2 id="panelRestoreTitle">Load a backup <em>into the store.</em></h2>
     <p class="dialog-lead">This replaces the store data now on the server: accounts, live listings, submissions, saved lists, bug reports, notices, and the action log. It also restores the uploaded showcase files from the backup. The current database is kept in <code>data/backups/</code> first, so you can undo by loading that file.</p>
     <p class="panel-facts-line" id="panelRestoreSummary"></p>
+    <div class="restore-preview" id="panelRestorePreview" aria-live="polite" hidden></div>
+    <div class="field" id="panelRestorePasswordField">
+      <label for="panelRestorePassword">Your reviewer password</label>
+      <input id="panelRestorePassword" name="current-password" type="password" maxlength="200" autocomplete="current-password" placeholder="Enter your password again">
+      <p class="field-hint">Enter your password again before the store is replaced. A borrowed session alone cannot restore a backup.</p>
+    </div>
     <p class="form-error-summary" id="panelRestoreError" role="alert" hidden></p>
     <div class="form-actions">
       <button class="btn btn--primary" type="button" id="panelRestoreConfirm" disabled>Restore backup</button>
       <button class="btn btn--light" type="button" data-panel-restore-cancel>Cancel</button>
     </div>
-    <p class="form-note">Only reviewers can restore a backup, and every restore is added to the action log. The reviewer who restores stays signed in, even when the file is older than their account. A backup archive (<code>.tar</code>) holds the database and every file from <code>data/media/</code>; an older <code>.json</code> backup holds the database only, and showcase files already in <code>data/media/</code> stay as they are.</p>
+    <p class="form-note">Only reviewers can restore a backup, and they must enter their password again. Every restore is added to the action log. The reviewer who restores stays signed in, even when the file is older than their account. A backup archive (<code>.tar</code>) holds the database and every file from <code>data/media/</code>; an older <code>.json</code> backup holds the database only, and showcase files already in <code>data/media/</code> stay as they are.</p>
   </dialog>
   <input id="panelRestoreFile" type="file" accept=".tar,.json,application/x-tar,application/json" hidden>
+
+  <!-- Role change dialog: asks the reviewer for their password again -->
+  <dialog class="builder-dialog panel-edit-dialog" id="panelRoleDialog" aria-labelledby="panelRoleTitle">
+    <button class="dialog-close" id="panelRoleClose" type="button" aria-label="Close role change">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Reviewer access</span>
+    <h2 id="panelRoleTitle">Change <em>reviewer access.</em></h2>
+    <p class="dialog-lead" id="panelRoleLead"></p>
+    <form class="submit-form" id="panelRoleForm" novalidate>
+      <p class="form-error-summary" id="panelRoleError" role="alert" tabindex="-1" hidden></p>
+      <div class="field" id="panelRolePasswordField">
+        <label for="panelRolePassword">Your reviewer password</label>
+        <input id="panelRolePassword" name="current-password" type="password" maxlength="200" autocomplete="current-password" placeholder="Enter your password again">
+        <p class="field-hint">Enter your password again to confirm this role change. The account's sessions end at once.</p>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--primary" type="submit" id="panelRoleConfirm"><span id="panelRoleConfirmLabel">Change role</span></button>
+        <button class="btn btn--light" type="button" data-close-panel-role>Cancel</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Backup & sync dialog -->
   <dialog class="builder-dialog backup-dialog" id="backupDialog" aria-labelledby="backupTitle">

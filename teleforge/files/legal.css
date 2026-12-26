@@ -7,8 +7,6 @@
   --card: #ffffff;
   --line: #e3eaf2;
   --blue: #1686bf;
-  --button: #0c78af;
-  --button-hover: #0a6e9f;
   --link: #0b6a9a;
   --focus: #1686bf;
   --font: "Manrope", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -23,8 +21,6 @@
     --card: #0e2033;
     --line: #233a52;
     --blue: #4fb6e6;
-    --button: #0c78af;
-    --button-hover: #0a6e9f;
     --link: #7fd0f5;
     --focus: #7fd0f5;
   }
@@ -200,16 +196,6 @@ a:focus-visible {
   color: var(--ink);
   font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
   font-size: .88em;
-}
-
-.legal-note {
-  margin: 18px 0 0;
-  padding: 14px 18px;
-  background: var(--paper);
-  border-left: 4px solid var(--blue);
-  border-radius: 0 12px 12px 0;
-  color: var(--ink-2);
-  font-size: .95rem;
 }
 
 .legal-contact {

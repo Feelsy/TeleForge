@@ -161,7 +161,7 @@ test("admin backup and restore: download a .tar, restore it through the dialog, 
   try {
     await waitForServer(base, server);
 
-    /* Sign in as the reviewer. */
+    /* Sign in as the reviewer: password first, then the one-time code from the server log. */
     const loginRes = await fetch(`${base}/api/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Requested-With": "telestore" },
@@ -169,7 +169,26 @@ test("admin backup and restore: download a .tar, restore it through the dialog, 
     });
     const loginText = await loginRes.text();
     assert.equal(loginRes.status, 200, `Reviewer sign-in failed: ${loginText}`);
-    const sessionToken = /ts_session=([^;]+)/.exec(loginRes.headers.get("set-cookie") || "")?.[1];
+    const loginData = JSON.parse(loginText);
+    let sessionToken = /ts_session=([^;]+)/.exec(loginRes.headers.get("set-cookie") || "")?.[1];
+    if (!sessionToken && loginData.secondStep === "email") {
+      const pattern = /Reviewer sign-in code for reviewer@backup\.test: (\d{6})/i;
+      const deadline = Date.now() + 3000;
+      let code = "";
+      while (Date.now() < deadline && !code) {
+        code = (pattern.exec(server.output()) || [])[1] || "";
+        if (!code) await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(code, `The server log did not hold a reviewer sign-in code:\n${server.output()}`);
+      const codeRes = await fetch(`${base}/api/auth/login/code`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Requested-With": "telestore" },
+        body: JSON.stringify({ challenge: loginData.challenge, code, timezone: "UTC" })
+      });
+      const codeText = await codeRes.text();
+      assert.equal(codeRes.status, 200, `Reviewer code step failed: ${codeText}`);
+      sessionToken = /ts_session=([^;]+)/.exec(codeRes.headers.get("set-cookie") || "")?.[1];
+    }
     assert.ok(sessionToken, "Sign-in did not return a session cookie.");
     const cookie = `ts_session=${sessionToken}`;
     const api = apiClient(base, cookie);
@@ -235,17 +254,45 @@ test("admin backup and restore: download a .tar, restore it through the dialog, 
     const chooser = await chooserPromise;
     await chooser.setFiles(tarPath);
     await page.waitForSelector("#panelRestoreDialog[open]", { timeout: 10000 });
+    await page.waitForSelector("#panelRestorePreview:not([hidden]) [data-restore-preview='media']", { timeout: 15000 });
 
     const summaryText = (await page.locator("#panelRestoreSummary").textContent()) || "";
     assert.match(summaryText, new RegExp(`Archive\\s+${archiveName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s+\\(.+\\)\\s+holds the store database and uploaded media files\\.`));
     assert.match(summaryText, /checked and restored when you press Restore backup\./);
     assert.equal(await page.locator("#panelRestoreError").isVisible(), false, "The .tar archive showed an error in the restore dialog.");
+
+    /* The preview shows what will change before the reviewer confirms. */
+    const accountsPreview = (await page.locator("[data-restore-preview='accounts']").textContent()) || "";
+    assert.match(accountsPreview, /2 → 2/);
+    assert.match(accountsPreview, /1 changed/);
+    assert.match(accountsPreview, /Backup Member/);
+    assert.ok(accountsPreview.includes("suspension (suspended → active)"), "The account preview does not show the suspended account becoming active.");
+    const listingsPreview = (await page.locator("[data-restore-preview='listings']").textContent()) || "";
+    assert.match(listingsPreview, /No live listing changes/);
+    const mediaPreview = (await page.locator("[data-restore-preview='media']").textContent()) || "";
+    assert.match(mediaPreview, /1 → 2/);
+    assert.match(mediaPreview, /1 added/);
+    assert.match(mediaPreview, /1 stay on the server/);
+    assert.ok(mediaPreview.includes(archivedFile), "The preview does not name the media file that will come back from the backup.");
+    assert.ok(mediaPreview.includes(extraFile), "The preview does not name the media file that stays on the server.");
+    const reviewerPreview = (await page.locator("[data-restore-preview='reviewers']").textContent()) || "";
+    assert.match(reviewerPreview, /you stay signed in as a reviewer/i);
+    assert.match(reviewerPreview, /1 active reviewer now · 1 after restore/);
+
     const confirmButton = page.locator("#panelRestoreConfirm");
     assert.equal(await confirmButton.isEnabled(), true, "The Restore backup button is disabled for a valid .tar archive.");
     assert.equal(await confirmButton.textContent(), "Restore backup");
-    /* The dialog alone must not change the store. */
+    /* The dialog and preview alone must not change the store. */
     assert.equal(fs.existsSync(path.join(mediaDir, archivedFile)), false);
+    assert.equal(fs.readdirSync(path.join(dataDir, "backups")).some((name) => name.startsWith(".preview-")), false, "A temporary preview folder was left behind.");
 
+    /* The confirm button asks for the reviewer password again before the live store is replaced. */
+    await page.fill("#panelRestorePassword", "");
+    await confirmButton.click();
+    await page.waitForFunction(() => !document.querySelector("#panelRestoreError")?.hidden, null, { timeout: 5000 });
+    assert.match((await page.locator("#panelRestoreError").textContent()) || "", /Enter your password again to restore the store\./);
+    assert.equal(fs.existsSync(path.join(mediaDir, archivedFile)), false, "An empty password must not restore the store.");
+    await page.fill("#panelRestorePassword", ADMIN.password);
     await confirmButton.click();
     await page.waitForFunction(() => !document.querySelector("#panelRestoreDialog")?.open, null, { timeout: 15000 });
     await page.waitForFunction(
@@ -280,6 +327,7 @@ test("admin backup and restore: download a .tar, restore it through the dialog, 
     assert.ok(fs.readdirSync(dataDir).filter((name) => name.startsWith("db.json.corrupt-")).length === 0);
     assert.ok(fs.existsSync(path.join(dataDir, "backups")), "The pre-restore database backup folder is missing.");
     assert.equal(fs.readdirSync(path.join(dataDir, "backups")).some((name) => name.startsWith(".restore-")), false, "A temporary restore folder was left behind.");
+    assert.equal(fs.readdirSync(path.join(dataDir, "backups")).some((name) => name.startsWith(".preview-")), false, "A temporary preview folder was left behind.");
   } finally {
     if (browser) await browser.close().catch(() => {});
     await stopServer(server);
