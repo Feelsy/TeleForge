@@ -53,9 +53,15 @@
   <link rel="icon" href="favicon.svg?v=5" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=4">
   <noscript><link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="styles.css?v=106">
-  <script defer src="app.js?v=18"></script>
-  <script defer src="features.js?v=113"></script>
+  <link rel="stylesheet" href="styles.css?v=113">
+  <script defer src="app.js?v=21"></script>
+  <script defer src="features.js?v=121"></script>
+  <script defer src="features-account.js?v=5"></script>
+  <script defer src="features-admin.js?v=6"></script>
+  <script defer src="features-extras.js?v=5"></script>
+  <script defer src="social-tools.js?v=3"></script>
+  <script defer src="social.js?v=3"></script>
+  <script defer src="install-hub.js?v=1"></script>
 </head>
 <body id="top">
 
@@ -67,6 +73,8 @@
   </noscript>
 
   <a class="skip-link" href="#main">Skip to content</a>
+  <a class="skip-link" href="#searchInput">Skip to search</a>
+  <a class="skip-link" href="#browse">Skip to tools</a>
 
   <!-- Icon sprite -->
   <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true">
@@ -105,6 +113,7 @@
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.2 14.2A8.5 8.5 0 0 1 9.8 3.8 8.5 8.5 0 1 0 20.2 14.2Z"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 1.8"/></symbol>
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.3-3.6 4.2-5.5 7.5-5.5s6.2 1.9 7.5 5.5"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/></symbol>
     <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2.5"/><path d="M8 20.5h8M12 16.5v4"/></symbol>
     <symbol id="i-smartphone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="3"/><path d="M11 18.5h2"/></symbol>
   </svg>
@@ -223,6 +232,30 @@
   </header>
 
   <main id="main">
+    <aside class="guide-panel" id="guidePanel" aria-labelledby="guideTitle" hidden>
+      <div class="container guide-panel-inner">
+        <div class="guide-head">
+          <span class="guide-kicker">First visit</span>
+          <h2 id="guideTitle">Three steps to your first tool</h2>
+        </div>
+        <ol class="guide-steps">
+          <li>
+            <span class="guide-num" aria-hidden="true">1</span>
+            <div><strong>Find a tool</strong><p>Search by name or browse the categories.</p></div>
+          </li>
+          <li>
+            <span class="guide-num" aria-hidden="true">2</span>
+            <div><strong>Check permissions</strong><p>Open Preview to see what a tool can read or send.</p></div>
+          </li>
+          <li>
+            <span class="guide-num" aria-hidden="true">3</span>
+            <div><strong>Add it to Telegram</strong><p>Press Add, then follow the setup steps in Telegram.</p></div>
+          </li>
+        </ol>
+        <button class="guide-skip" id="guideSkip" type="button">Skip guide</button>
+      </div>
+    </aside>
+
     <div id="homeView">
 
     <!-- Hero -->
@@ -243,14 +276,14 @@
 
           <div class="hero-search-wrap" id="heroSearchWrap">
             <form class="hero-search" id="heroSearch" role="search" autocomplete="off">
-              <label class="sr-only" for="searchInput">Search extensions</label>
+              <label class="sr-only" for="searchInput">Search tools, settings, and help</label>
               <svg class="icon search-icon" aria-hidden="true"><use href="#i-search"></use></svg>
-              <input id="searchInput" name="q" type="search" placeholder="Search extensions" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="searchSuggest" aria-haspopup="listbox">
+              <input id="searchInput" name="q" type="search" placeholder="Search tools, settings, or help" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="searchSuggest" aria-haspopup="listbox">
               <button class="search-clear" id="searchClear" type="button" aria-label="Clear search" hidden>
                 <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
               </button>
               <kbd class="search-kbd" id="searchKbd" aria-hidden="true">/</kbd>
-              <button class="search-submit" type="submit" aria-label="Search extensions">
+              <button class="search-submit" type="submit" aria-label="Search tools, settings, and help">
                 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
               </button>
             </form>
@@ -402,9 +435,29 @@
           </div>
           <div class="filter-meta">
             <span id="resultCount" aria-live="polite">12 extensions</span>
-            <button id="clearFilters" type="button" hidden>Reset</button>
+            <span id="resultRange" class="result-range" role="status" aria-live="polite" hidden></span>
+            <button id="clearFilters" type="button" aria-label="Clear search, category, sort, and extra filters" hidden>Clear all filters</button>
           </div>
         </div>
+
+        <div class="filter-row filter-row--extra" id="extraFilters" aria-label="More filters">
+          <div class="chips chips--filters" role="group" aria-label="Filter by chat type">
+            <span class="filter-label">Works in</span>
+            <button class="chip chip--sm is-active" type="button" data-context-filter="all" aria-pressed="true">Any</button>
+            <button class="chip chip--sm" type="button" data-context-filter="chat" aria-pressed="false">Chats</button>
+            <button class="chip chip--sm" type="button" data-context-filter="group" aria-pressed="false">Groups</button>
+            <button class="chip chip--sm" type="button" data-context-filter="channel" aria-pressed="false">Channels</button>
+          </div>
+          <div class="chips chips--filters" role="group" aria-label="Filter by rating">
+            <span class="filter-label">Rating</span>
+            <button class="chip chip--sm is-active" type="button" data-rating-filter="0" aria-pressed="true">Any</button>
+            <button class="chip chip--sm" type="button" data-rating-filter="4.5" aria-pressed="false">4.5+</button>
+            <button class="chip chip--sm" type="button" data-rating-filter="4" aria-pressed="false">4.0+</button>
+            <button class="chip chip--sm" type="button" data-rating-filter="3.5" aria-pressed="false">3.5+</button>
+          </div>
+          <button class="chip chip--sm chip--verified" type="button" data-verified-filter aria-pressed="false">Verified only</button>
+        </div>
+        <div class="active-filters" id="activeFilters" role="group" aria-label="Active filters" hidden></div>
 
         <div class="error-state" id="homeError" role="alert" hidden>
           <span class="error-state-icon" aria-hidden="true"><svg class="icon"><use href="#i-bell"></use></svg></span>
@@ -463,8 +516,10 @@
           <span class="empty-icon" aria-hidden="true"><svg class="icon"><use id="emptyIconUse" href="#i-search"></use></svg></span>
           <h3 id="emptyTitle">No extensions found</h3>
           <p id="emptyCopy">Try a different word or browse another category.</p>
+          <p class="empty-suggest" id="emptySuggest" hidden>Did you mean <button class="empty-suggest-term" id="emptySuggestTerm" type="button"></button>?</p>
+          <div class="empty-categories" id="emptyCategories" role="group" aria-label="Nearby categories" hidden></div>
           <div class="empty-actions">
-            <button class="btn btn--primary" id="emptyAction" type="button" data-reset-filters>Show all extensions</button>
+            <button class="btn btn--primary" id="emptyAction" type="button" data-reset-filters>Show all tools</button>
             <button class="btn btn--light" id="emptyClearSearch" type="button" hidden>Clear search</button>
           </div>
         </div>
@@ -978,11 +1033,37 @@ TELEGRAM_WEBHOOK_SECRET=pick-a-long-random-secret</code></pre>
 
       <form class="submit-form" id="submitForm" novalidate>
         <p class="form-error-summary" id="formErrorSummary" role="alert" hidden></p>
-        <div class="form-row">
+
+        <div class="builder-progress" id="builderProgress">
+          <div class="builder-progress-head">
+            <strong id="builderStepCount">Step 1 of 3</strong>
+            <span id="builderStepLeft">2 steps left</span>
+          </div>
+          <ol class="builder-step-list" id="builderStepList" aria-label="Builder form steps">
+            <li class="builder-step is-current" data-step-indicator="1">
+              <span class="builder-step-num" aria-hidden="true">1</span>
+              <span class="builder-step-copy"><strong>Basics</strong><small>Name, category, and pitch</small></span>
+              <em data-step-state>Current</em>
+            </li>
+            <li class="builder-step is-left" data-step-indicator="2">
+              <span class="builder-step-num" aria-hidden="true">2</span>
+              <span class="builder-step-copy"><strong>Links</strong><small>Link, email, privacy, and chat types</small></span>
+              <em data-step-state>Left</em>
+            </li>
+            <li class="builder-step is-left" data-step-indicator="3">
+              <span class="builder-step-num" aria-hidden="true">3</span>
+              <span class="builder-step-copy"><strong>Review</strong><small>Notes, media, and confirm</small></span>
+              <em data-step-state>Left</em>
+            </li>
+          </ol>
+        </div>
+
+        <div class="form-row" data-form-step="1">
           <div class="field">
             <label for="subName">Extension name</label>
-            <input id="subName" name="name" type="text" maxlength="40" required autocomplete="off" placeholder="e.g. Starry Night" aria-describedby="subNameError" autofocus>
+            <input id="subName" name="name" type="text" maxlength="40" required autocomplete="off" placeholder="e.g. Starry Night" aria-describedby="subNameError subNameHint" autofocus>
             <p class="field-error" id="subNameError" role="alert" hidden></p>
+            <p class="field-hint" id="subNameHint">The name people see in the store. Example: Starry Night.</p>
           </div>
           <div class="field">
             <label for="subCategory">Category</label>
@@ -1000,36 +1081,40 @@ TELEGRAM_WEBHOOK_SECRET=pick-a-long-random-secret</code></pre>
           </div>
         </div>
 
-        <div class="field">
+        <div class="field" data-form-step="1">
           <div class="field-head">
             <label for="subPitch">One-line pitch</label>
             <span class="char-count" id="pitchCount" aria-hidden="true">0/90</span>
           </div>
-          <input id="subPitch" name="pitch" type="text" maxlength="90" required autocomplete="off" placeholder="What does it do, and who does it help?" aria-describedby="subPitchError">
+          <input id="subPitch" name="pitch" type="text" maxlength="90" required autocomplete="off" placeholder="What does it do, and who does it help?" aria-describedby="subPitchError subPitchHint">
           <p class="field-error" id="subPitchError" role="alert" hidden></p>
+          <p class="field-hint" id="subPitchHint">Say what it does and who it helps in one line. Example: Turns long group threads into short answers.</p>
         </div>
 
-        <div class="form-row">
+        <div class="form-row" data-form-step="2">
           <div class="field">
             <label for="subLink">Public link or demo</label>
-            <input id="subLink" name="link" type="url" required autocomplete="url" placeholder="https://t.me/your_bot" aria-describedby="subLinkError">
+            <input id="subLink" name="link" type="url" required autocomplete="url" placeholder="https://t.me/your_bot" aria-describedby="subLinkError subLinkHint subLinkTestHint">
             <p class="field-error" id="subLinkError" role="alert" hidden></p>
-            <p class="field-hint builder-test-hint">Not listed yet? <button class="link-btn" type="button" data-open-builder-test>Test this link in Telegram</button></p>
+            <p class="field-hint" id="subLinkHint">Use the public link people can open. Example: https://t.me/your_bot.</p>
+            <p class="field-hint builder-test-hint" id="subLinkTestHint">Not listed yet? <button class="link-btn" type="button" data-open-builder-test>Test this link in Telegram</button></p>
           </div>
           <div class="field">
             <label for="subEmail">Support email</label>
-            <input id="subEmail" name="email" type="email" required autocomplete="email" placeholder="support@yourdomain.com" aria-describedby="subEmailError">
+            <input id="subEmail" name="email" type="email" required autocomplete="email" placeholder="support@yourdomain.com" aria-describedby="subEmailError subEmailHint">
             <p class="field-error" id="subEmailError" role="alert" hidden></p>
+            <p class="field-hint" id="subEmailHint">Use a mailbox you check. Example: support@yourdomain.com.</p>
           </div>
         </div>
 
-        <div class="field">
+        <div class="field" data-form-step="2">
           <label for="subPrivacy">Privacy policy link</label>
-          <input id="subPrivacy" name="privacy" type="url" required autocomplete="url" placeholder="https://yourdomain.com/privacy" aria-describedby="subPrivacyError">
+          <input id="subPrivacy" name="privacy" type="url" required autocomplete="url" placeholder="https://yourdomain.com/privacy" aria-describedby="subPrivacyError subPrivacyHint">
           <p class="field-error" id="subPrivacyError" role="alert" hidden></p>
+          <p class="field-hint" id="subPrivacyHint">Link to a page that explains how you use data. Example: https://yourdomain.com/privacy.</p>
         </div>
 
-        <fieldset class="field fieldset">
+        <fieldset class="field fieldset" data-form-step="2">
           <legend class="field-label">Where does it work? <span class="optional">Optional</span></legend>
           <div class="check-group">
             <label class="check-chip"><input type="checkbox" name="worksIn" value="Chats" checked>Chats</label>
@@ -1038,12 +1123,13 @@ TELEGRAM_WEBHOOK_SECRET=pick-a-long-random-secret</code></pre>
           </div>
         </fieldset>
 
-        <div class="field">
+        <div class="field" data-form-step="3">
           <label for="subNotes">Notes for the reviewer <span class="optional">Optional</span></label>
-          <textarea id="subNotes" name="notes" maxlength="300" placeholder="Anything we should know before we test it?"></textarea>
+          <textarea id="subNotes" name="notes" maxlength="300" placeholder="Anything we should know before we test it?" aria-describedby="subNotesHint"></textarea>
+          <p class="field-hint" id="subNotesHint">Tell the reviewer how to test it. Example: Open the bot and send /start.</p>
         </div>
 
-        <div class="field field--media">
+        <div class="field field--media" data-form-step="3">
           <label for="subMedia">Showcase photos and videos <span class="optional">Optional</span></label>
           <p class="field-hint">Show your extension on its store page. Add up to 6 files. Photos: PNG, JPG, WebP, or GIF, up to 5 MB each. Videos: MP4 or WebM, up to 15 MB each.</p>
           <div class="media-picker">
@@ -1063,7 +1149,7 @@ TELEGRAM_WEBHOOK_SECRET=pick-a-long-random-secret</code></pre>
           <ul class="media-list" id="mediaList" aria-label="Showcase files" aria-live="polite"></ul>
         </div>
 
-        <div class="field confirm-field">
+        <div class="field confirm-field" data-form-step="3">
           <label class="confirm-line" for="subConfirm">
             <input id="subConfirm" name="confirm" type="checkbox" required aria-describedby="subConfirmError">
             <span>I confirm this is my extension and the details above are correct.</span>
@@ -1072,7 +1158,9 @@ TELEGRAM_WEBHOOK_SECRET=pick-a-long-random-secret</code></pre>
         </div>
 
         <div class="form-actions">
-          <button class="btn btn--primary" type="submit" id="submitBtn"><span id="submitBtnLabel">Submit for review</span> <span class="btn-icon" aria-hidden="true"><svg class="icon"><use href="#i-arrow-right"></use></svg></span></button>
+          <button class="btn btn--light" type="button" id="builderBackBtn" hidden>Back</button>
+          <button class="btn btn--primary" type="button" id="builderNextBtn"><span>Next step</span> <span class="btn-icon" aria-hidden="true"><svg class="icon"><use href="#i-arrow-right"></use></svg></span></button>
+          <button class="btn btn--primary" type="submit" id="submitBtn" hidden><span id="submitBtnLabel">Submit for review</span> <span class="btn-icon" aria-hidden="true"><svg class="icon"><use href="#i-arrow-right"></use></svg></span></button>
           <button class="btn btn--light" type="button" data-close-builder>Cancel</button>
         </div>
         <p class="form-note" id="formNote">Your submission is saved to your account and sent to the review queue. You can edit or withdraw it until a reviewer approves it.</p>
@@ -1400,6 +1488,8 @@ TELEGRAM_WEBHOOK_SECRET=pick-a-long-random-secret</code></pre>
       <button class="admin-tab" type="button" data-panel-tab="listings" aria-pressed="false">Live listings <span class="count-pill" data-panel-count="live">0</span></button>
       <button class="admin-tab" type="button" data-panel-tab="users" aria-pressed="false">Accounts <span class="count-pill" data-panel-count="users">0</span></button>
       <button class="admin-tab" type="button" data-panel-tab="reports" aria-pressed="false">Bug reports <span class="count-pill" data-panel-count="reports">0</span></button>
+      <button class="admin-tab" type="button" data-panel-tab="community" aria-pressed="false">Community <span class="count-pill" data-panel-count="community">0</span></button>
+      <button class="admin-tab" type="button" data-panel-tab="health" aria-pressed="false">Health</button>
       <button class="admin-tab" type="button" data-panel-tab="settings" aria-pressed="false">Settings</button>
       <button class="admin-tab" type="button" data-panel-tab="log" aria-pressed="false">Action log</button>
     </div>
@@ -1490,6 +1580,27 @@ TELEGRAM_WEBHOOK_SECRET=pick-a-long-random-secret</code></pre>
     <p class="form-note">Only reviewers can restore a backup, and they must enter their password again. Every restore is added to the action log. The reviewer who restores stays signed in, even when the file is older than their account. A backup archive (<code>.tar</code>) holds the database and every file from <code>data/media/</code>; an older <code>.json</code> backup holds the database only, and showcase files already in <code>data/media/</code> stay as they are.</p>
   </dialog>
   <input id="panelRestoreFile" type="file" accept=".tar,.json,application/x-tar,application/json" hidden>
+
+  <!-- Backup download dialog: asks the reviewer for their password again -->
+  <dialog class="builder-dialog panel-edit-dialog" id="panelBackupDialog" aria-labelledby="panelBackupTitle">
+    <button class="dialog-close" type="button" aria-label="Close backup download" data-panel-backup-cancel>
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Backup download</span>
+    <h2 id="panelBackupTitle">Download a <em>store backup.</em></h2>
+    <p class="dialog-lead">The backup holds account data, password hashes, and media files. Enter your reviewer password again before each download. The download is written to the action log.</p>
+    <div class="field">
+      <label for="panelBackupPassword">Your reviewer password</label>
+      <input id="panelBackupPassword" name="current-password" type="password" maxlength="200" autocomplete="current-password" placeholder="Enter your password again">
+      <p class="field-hint">A borrowed session alone cannot download the backup.</p>
+    </div>
+    <p class="form-error-summary" id="panelBackupError" role="alert" hidden></p>
+    <div class="form-actions">
+      <button class="btn btn--primary" type="button" id="panelBackupConfirm" data-panel-backup-confirm>Download backup</button>
+      <button class="btn btn--light" type="button" data-panel-backup-cancel>Cancel</button>
+    </div>
+    <p class="form-note">Rolling backups in <code>data/backups/</code> are encrypted at rest with AES-256-GCM. Keep the backup file private.</p>
+  </dialog>
 
   <!-- Role change dialog: asks the reviewer for their password again -->
   <dialog class="builder-dialog panel-edit-dialog" id="panelRoleDialog" aria-labelledby="panelRoleTitle">
@@ -1953,10 +2064,55 @@ TELEGRAM_WEBHOOK_SECRET=pick-a-long-random-secret</code></pre>
     <p class="dialog-note">This window never uploads your numbers. The demo benchmark stays on this device and is kept in this browser only.</p>
   </dialog>
 
+  <!-- Quick preview card -->
+  <dialog class="quick-preview-dialog" id="quickPreviewDialog" aria-labelledby="previewTitle">
+    <button class="dialog-close" type="button" data-preview-close aria-label="Close quick preview">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+    </button>
+    <span class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Quick preview</span>
+    <div class="quick-preview-head">
+      <span class="ext-icon quick-preview-icon" id="previewIcon" aria-hidden="true"></span>
+      <div>
+        <h2 id="previewTitle">Tool preview</h2>
+        <p class="quick-preview-pitch" id="previewPitch"></p>
+      </div>
+    </div>
+    <div class="quick-preview-row">
+      <span class="quick-preview-label">Chat types</span>
+      <p id="previewWorksIn">Chats</p>
+    </div>
+    <div class="quick-preview-perms">
+      <h3>Permissions</h3>
+      <ul id="previewPermissions"></ul>
+    </div>
+    <div class="quick-preview-actions">
+      <button class="btn btn--primary" type="button" id="previewInstallBtn" aria-pressed="false">Add to Telegram</button>
+      <a class="btn btn--light" id="previewDetailsLink" href="#browse">Full details</a>
+    </div>
+    <p class="quick-preview-note">This card shows the main facts. Open full details for setup steps and data use.</p>
+  </dialog>
+
+  <!-- Phone bottom bar -->
+  <nav class="mobile-bottom-bar" id="mobileBottomBar" aria-label="Phone shortcuts">
+    <a class="mobile-bottom-link" href="#top" data-bottom-home>
+      <svg class="icon" aria-hidden="true"><use href="#i-home"></use></svg><span>Home</span>
+    </a>
+    <button class="mobile-bottom-link" type="button" data-bottom-search>
+      <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><span>Search</span>
+    </button>
+    <button class="mobile-bottom-link" type="button" data-open-library aria-haspopup="dialog" aria-controls="libraryDialog">
+      <svg class="icon" aria-hidden="true"><use href="#i-grid"></use></svg><span>Library</span>
+    </button>
+    <button class="mobile-bottom-link" type="button" data-open-account aria-haspopup="dialog" aria-controls="accountDialog">
+      <svg class="icon" aria-hidden="true"><use href="#i-user"></use></svg><span>Account</span>
+    </button>
+  </nav>
+
   <!-- Toast -->
-  <div class="toast" id="toast" role="status" aria-live="polite">
+  <div class="toast" id="toast" popover="manual" role="status" aria-live="polite">
     <span class="toast-icon" aria-hidden="true"><svg class="icon"><use href="#i-check"></use></svg></span>
     <span id="toastText"></span>
+    <button class="toast-undo" id="toastUndo" type="button" hidden>Undo</button>
   </div>
 
 </body>

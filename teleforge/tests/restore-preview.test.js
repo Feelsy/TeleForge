@@ -123,6 +123,8 @@ async function reviewerCode(server, email) {
   throw new Error(`The server log did not hold a reviewer sign-in code for ${email}:\n${server.output()}`);
 }
 
+const csrfByCookie = new Map();
+
 async function signIn(base, server, details) {
   const res = await fetch(`${base}/api/auth/login`, {
     method: "POST",
@@ -143,16 +145,23 @@ async function signIn(base, server, details) {
     });
     const codeText = await finalRes.text();
     assert.equal(finalRes.status, 200, `Reviewer code step failed for ${details.email}: ${codeText}`);
+    try { data = codeText ? JSON.parse(codeText) : null; } catch (error) { data = null; }
   }
   const token = /ts_session=([^;]+)/.exec(finalRes.headers.get("set-cookie") || "")?.[1];
   assert.ok(token, "Sign-in did not return a session cookie.");
-  return `ts_session=${token}`;
+  const cookie = `ts_session=${token}`;
+  if (data && data.csrfToken) csrfByCookie.set(cookie, data.csrfToken);
+  return cookie;
 }
 
 function apiClient(base, cookie) {
   return async function request(method, pathname, body, headers = {}) {
     const finalHeaders = { Cookie: cookie, ...headers };
-    if (method !== "GET" && method !== "HEAD") finalHeaders["X-Requested-With"] = "telestore";
+    if (method !== "GET" && method !== "HEAD") {
+      finalHeaders["X-Requested-With"] = "telestore";
+      const csrf = csrfByCookie.get(cookie);
+      if (csrf) finalHeaders["X-CSRF-Token"] = csrf;
+    }
     let payload = body;
     if (body !== undefined && !Buffer.isBuffer(body) && typeof body !== "string") {
       finalHeaders["Content-Type"] = "application/json";

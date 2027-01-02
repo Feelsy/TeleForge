@@ -133,11 +133,14 @@ async function waitForCodeCount(server, email, count) {
   throw new Error(`The server log did not hold ${count} codes for ${email}:\n${server.output()}`);
 }
 
-function apiClient(base, cookie) {
+function apiClient(base, cookie, csrf = "") {
   return async function request(method, pathname, body, headers = {}) {
     const finalHeaders = { ...headers };
     if (cookie) finalHeaders.Cookie = cookie;
-    if (method !== "GET" && method !== "HEAD") finalHeaders["X-Requested-With"] = "telestore";
+    if (method !== "GET" && method !== "HEAD") {
+      finalHeaders["X-Requested-With"] = "telestore";
+      if (csrf) finalHeaders["X-CSRF-Token"] = csrf;
+    }
     let payload = body;
     if (body !== undefined && typeof body !== "string") {
       finalHeaders["Content-Type"] = "application/json";
@@ -319,7 +322,7 @@ test("reviewer security: second sign-in step, short sessions, and password re-ch
     assert.equal(secondFinish.status, 200, secondFinish.text);
     const secondCookie = cookieFrom(secondFinish);
     assert.ok(secondCookie, "The second reviewer did not get a cookie.");
-    const secondApi = apiClient(base, secondCookie);
+    const secondApi = apiClient(base, secondCookie, secondFinish.data.csrfToken || "");
 
     /* An email verification link for a reviewer also asks for the code before it signs them in. */
     const verifyRes = await anonymous("POST", "/api/auth/verify", { token: verifyToken, timezone: "UTC" });
@@ -356,6 +359,7 @@ test("reviewer security: second sign-in step, short sessions, and password re-ch
     const resetFinish = await anonymous("POST", "/api/auth/login/code", { challenge: resetRes.data.challenge, code: resetCode, timezone: "UTC" });
     assert.equal(resetFinish.status, 200, resetFinish.text);
     assert.equal(resetFinish.data.user.id, ADMIN.id);
+    const latestAdminApi = apiClient(base, cookieFrom(resetFinish), resetFinish.data.csrfToken || "");
 
     /* Restore preview needs no password, but the restore itself does. */
     const backup = {
@@ -379,27 +383,51 @@ test("reviewer security: second sign-in step, short sessions, and password re-ch
     assert.match(wrongRestorePassword.data.error, /password is not correct/i);
     assert.equal(readDB().adminLog.some((row) => row.action === "backup-restore"), false);
     const restore = await secondApi("POST", "/api/admin/restore", { backup, confirmPassword: SECOND.password });
-    assert.equal(restore.status, 200, restore.text);
-    assert.ok(restore.data.restored, "The restore did not report a result.");
-    assert.equal(readDB().adminLog[0].action, "backup-restore");
+    assert.equal(restore.status, 202, restore.text);
+    assert.ok(restore.data.pendingApproval && restore.data.pendingApproval.action === "restore", "A restore with two reviewers must wait for approval.");
+    const restoreApprove = await latestAdminApi("POST", `/api/admin/approvals/${restore.data.pendingApproval.id}/approve`, { confirmPassword: "reviewer-pass-456" });
+    assert.equal(restoreApprove.status, 200, restoreApprove.text);
+    assert.ok(restoreApprove.data.restored, "The approved restore did not report a result.");
+    assert.ok(readDB().adminLog.some((row) => row.action === "backup-restore"));
+
+    /* A restore replaces sessions, so the second reviewer signs in again. */
+    const secondAgain = await anonymous("POST", "/api/auth/login", { email: SECOND.email, password: SECOND.password, timezone: "UTC" });
+    assert.equal(secondAgain.status, 200, secondAgain.text);
+    const secondAgainCode = (await codesFromLog(server, SECOND.email)).at(-1);
+    const secondAgainFinish = await anonymous("POST", "/api/auth/login/code", { challenge: secondAgain.data.challenge, code: secondAgainCode, timezone: "UTC" });
+    assert.equal(secondAgainFinish.status, 200, secondAgainFinish.text);
+    const secondApiAgain = apiClient(base, cookieFrom(secondAgainFinish), secondAgainFinish.data.csrfToken || "");
 
     /* An archive restore sends the password in the X-Confirm-Password header. The JSON route accepts it too. */
-    const headerRestore = await secondApi("POST", "/api/admin/restore", { backup }, { "X-Confirm-Password": SECOND.password });
-    assert.equal(headerRestore.status, 200, headerRestore.text);
+    const headerRestore = await secondApiAgain("POST", "/api/admin/restore", { backup }, { "X-Confirm-Password": SECOND.password });
+    assert.equal(headerRestore.status, 202, headerRestore.text);
+    const headerApprove = await latestAdminApi("POST", `/api/admin/approvals/${headerRestore.data.pendingApproval.id}/approve`, { confirmPassword: ADMIN.password });
+    assert.equal(headerApprove.status, 200, headerApprove.text);
+
+    /* Sign in the second reviewer again after the second restore. */
+    const secondThird = await anonymous("POST", "/api/auth/login", { email: SECOND.email, password: SECOND.password, timezone: "UTC" });
+    assert.equal(secondThird.status, 200, secondThird.text);
+    const secondThirdCode = (await codesFromLog(server, SECOND.email)).at(-1);
+    const secondThirdFinish = await anonymous("POST", "/api/auth/login/code", { challenge: secondThird.data.challenge, code: secondThirdCode, timezone: "UTC" });
+    assert.equal(secondThirdFinish.status, 200, secondThirdFinish.text);
+    const secondApiForRole = apiClient(base, cookieFrom(secondThirdFinish), secondThirdFinish.data.csrfToken || "");
 
     /* Changing a role needs the reviewer password again. The target is signed out at once. */
     const targetLogin = await anonymous("POST", "/api/auth/login", { email: TARGET.email, password: TARGET.password, timezone: "UTC" });
     assert.equal(targetLogin.status, 200, targetLogin.text);
     const targetCookie = cookieFrom(targetLogin);
     assert.ok(targetCookie);
-    const roleNoPassword = await secondApi("POST", `/api/admin/users/${TARGET.id}/role`, { role: "admin" });
+    const roleNoPassword = await secondApiForRole("POST", `/api/admin/users/${TARGET.id}/role`, { role: "admin" });
     assert.equal(roleNoPassword.status, 400, roleNoPassword.text);
     assert.match(roleNoPassword.data.error, /Enter your password again to change reviewer access/);
     assert.equal(readDB().users.find((user) => user.id === TARGET.id).role, "user");
-    const roleWrong = await secondApi("POST", `/api/admin/users/${TARGET.id}/role`, { role: "admin", confirmPassword: "wrong-password" });
+    const roleWrong = await secondApiForRole("POST", `/api/admin/users/${TARGET.id}/role`, { role: "admin", confirmPassword: "wrong-password" });
     assert.equal(roleWrong.status, 400, roleWrong.text);
-    const roleOK = await secondApi("POST", `/api/admin/users/${TARGET.id}/role`, { role: "admin", confirmPassword: SECOND.password });
-    assert.equal(roleOK.status, 200, roleOK.text);
+    const roleOK = await secondApiForRole("POST", `/api/admin/users/${TARGET.id}/role`, { role: "admin", confirmPassword: SECOND.password });
+    assert.equal(roleOK.status, 202, roleOK.text);
+    assert.ok(roleOK.data.pendingApproval, "A role change with two reviewers must wait for approval.");
+    const roleApprove = await latestAdminApi("POST", `/api/admin/approvals/${roleOK.data.pendingApproval.id}/approve`, {});
+    assert.equal(roleApprove.status, 200, roleApprove.text);
     assert.equal(readDB().users.find((user) => user.id === TARGET.id).role, "admin");
     const targetAfter = await apiClient(base, targetCookie)("GET", "/api/auth/me");
     assert.equal(targetAfter.status, 401, "The promoted account should be signed out at once.");
@@ -410,7 +438,7 @@ test("reviewer security: second sign-in step, short sessions, and password re-ch
     assert.equal(memberAgain.status, 200, memberAgain.text);
     const memberAgainCookie = cookieFrom(memberAgain);
     assert.ok(memberAgainCookie);
-    const memberApi = apiClient(base, memberAgainCookie);
+    const memberApi = apiClient(base, memberAgainCookie, memberAgain.data.csrfToken || "");
     const deleteNoPassword = await memberApi("POST", "/api/auth/delete", { confirm: true });
     assert.equal(deleteNoPassword.status, 400, deleteNoPassword.text);
     assert.equal(readDB().users.some((user) => user.id === MEMBER.id), true);

@@ -3,6 +3,16 @@
 
 TeleForge is a storefront for Telegram bots, mini apps, and extensions. The server and site live in `teleforge/`; see [teleforge/files/LAUNCH.md](teleforge/files/LAUNCH.md) for the full feature and launch guide.
 
+## Security checks
+
+Run the security scan before a release:
+
+```bash
+python3 teleforge/tools/teleforge_security_scan.py --strict
+```
+
+The scan uses only the Python standard library. It looks for committed secrets, dependency and lockfile problems, and unsafe code patterns. `.github/workflows/security.yml` runs it with the Node.js tests and the Python store tool tests. See the **Security hardening batch** bullet in `teleforge/files/LAUNCH.md` for the passkey, two-reviewer approval, CSRF, backup encryption, and monitoring settings.
+
 ## Python store tools
 
 `teleforge/tools/teleforge_store.py` is a small command-line toolkit for store operators. It needs Python 3.9 or newer and uses only the standard library. It reads the admin panel's `.tar` backup archive, an older `.json` database backup, or an unpacked data folder with `db.json` and `media/`.

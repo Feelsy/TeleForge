@@ -1407,6 +1407,7 @@ def stream_restore_request(
     backup_path: Path,
     password: str,
     timeout: float,
+    csrf_token: str = "",
 ) -> Tuple[int, Dict[str, str], bytes]:
     """Send a restore request to the local temporary server without loading a large archive into memory."""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
@@ -1431,6 +1432,8 @@ def stream_restore_request(
         conn.putheader("Cookie", cookie)
         conn.putheader("X-Requested-With", "telestore")
         conn.putheader("X-Confirm-Password", password)
+        if csrf_token:
+            conn.putheader("X-CSRF-Token", csrf_token)
         conn.endheaders()
         if file_handle is not None:
             while True:
@@ -1621,9 +1624,14 @@ def run_restore_test(
         if not match:
             raise StoreError("The temporary server did not return a sign-in cookie for the test reviewer.")
         cookie = f"ts_session={match.group(1)}"
+        try:
+            signed_in = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            signed_in = {}
+        csrf_token = signed_in.get("csrfToken", "") if is_object(signed_in) else ""
 
         try:
-            status, _headers, data = stream_restore_request(port, cookie, store, backup_path, probe["password"], timeout_seconds)
+            status, _headers, data = stream_restore_request(port, cookie, store, backup_path, probe["password"], timeout_seconds, csrf_token)
         except (OSError, http.client.HTTPException) as exc:
             raise StoreError(f"The temporary server did not finish the restore: {exc}") from exc
         if status != 200:

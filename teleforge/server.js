@@ -9,22 +9,38 @@
 
 const http = require("node:http");
 const fs = require("node:fs");
+const vm = require("node:vm");
 const zlib = require("node:zlib");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const tls = require("node:tls");
 const { Readable, Transform } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
 const { runStaticSecurityScan, computeRiskAndStatus, scanListing } = require("./lib/security-scanner");
 const { buildTelegramArtifacts, buildTelegramCsp } = require("./lib/telegram-exporter");
-const { sendMail } = require("./lib/mailer");
 const { ENGINE_VERSION, ENGINE_DEFAULTS, BLOCKABLE_CHECKS, normalizeEngineSettings, evaluateSubmission } = require("./lib/review-engine");
 const { aiEnvConfig, checkWithAI } = require("./lib/ai-reviewer");
+const { runLimited, getSharedCache, cacheKey, createTtlCache } = require("./lib/ai-limiter");
+const { withRetry, isRetryableError } = require("./lib/retry");
+const { createWorkerQueue } = require("./lib/background-worker");
+const searchLib = require("./lib/search");
+const webPush = require("./lib/web-push");
+const webauthn = require("./lib/webauthn");
+const { sanitizeMedia } = require("./lib/media-sanitize");
+const backupCrypto = require("./lib/backup-crypto");
+const { qrSvg } = require("./lib/qr-code");
 
 const ROOT = __dirname;
+const APP_VERSION = (() => {
+  try { return String(require("./package.json").version || "unknown"); } catch (error) { return "unknown"; }
+})();
 const FILES_DIR = path.join(ROOT, "files");
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, "data"));
 const DB_FILE = path.join(DATA_DIR, "db.json");
-const PORT = Number(process.env.PORT || 3000);
+const PORT = (() => {
+  const raw = Number(process.env.PORT || 3000);
+  return Number.isInteger(raw) && raw > 0 && raw <= 65535 ? raw : 3000;
+})();
 const HOST = process.env.HOST || "0.0.0.0";
 
 const SESSION_DAYS = 30;
@@ -78,10 +94,41 @@ const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || "").trim();
 const GEMINI_MODEL = String(process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
 const GEMINI_API_BASE = String(process.env.GEMINI_API_BASE || "https://generativelanguage.googleapis.com").trim().replace(/\/+$/, "");
 
+/* ---------- App health monitor settings ---------- */
+function positiveNumber(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : fallback;
+}
+const MONITOR_ENABLED = process.env.MONITOR_ENABLED !== "0";
+const MONITOR_TICK_MS = Math.max(1000, positiveNumber(process.env.MONITOR_TICK_MS, 60 * 1000));
+const MONITOR_RESPONSE_WINDOW_MS = Math.max(1000, positiveNumber(process.env.MONITOR_RESPONSE_WINDOW_MS, 5 * 60 * 1000));
+const MONITOR_RESPONSE_LIMITS = {
+  home: positiveNumber(process.env.MONITOR_HOME_LIMIT_MS, 1500),
+  api: positiveNumber(process.env.MONITOR_API_LIMIT_MS, 800),
+  miniapp: positiveNumber(process.env.MONITOR_MINIAPP_LIMIT_MS, 1500)
+};
+const MONITOR_DB_INTERVAL_MS = Math.max(1000, positiveNumber(process.env.MONITOR_DB_INTERVAL_MS, 5 * 60 * 1000));
+const MONITOR_SCRIPTED_INTERVAL_MS = Math.max(1000, positiveNumber(process.env.MONITOR_SCRIPTED_INTERVAL_MS, 15 * 60 * 1000));
+const MONITOR_CERT_INTERVAL_MS = Math.max(1000, positiveNumber(process.env.MONITOR_CERT_INTERVAL_MS, 6 * 60 * 60 * 1000));
+const MONITOR_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const MONITOR_BACKUP_MAX_AGE_MS = Math.max(1000, positiveNumber(process.env.MONITOR_BACKUP_MAX_AGE_MS, 24 * 60 * 60 * 1000));
+const MONITOR_INSTALL_WINDOW_MS = Math.max(1000, positiveNumber(process.env.MONITOR_INSTALL_WINDOW_MS, 60 * 60 * 1000));
+const MONITOR_INSTALL_MIN = Math.max(1, positiveNumber(process.env.MONITOR_INSTALL_MIN, 3));
+const MONITOR_INSTALL_FAIL_LIMIT = Math.max(1, positiveNumber(process.env.MONITOR_INSTALL_FAIL_LIMIT, 5));
+const MONITOR_TELEGRAM_PENDING_LIMIT = Math.max(1, positiveNumber(process.env.MONITOR_TELEGRAM_PENDING_LIMIT, 10));
+const MONITOR_ERROR_JUMP = Math.max(2, positiveNumber(process.env.MONITOR_ERROR_JUMP, 5));
+const MONITOR_ERROR_WINDOW_MS = 5 * 60 * 1000;
+const MONITOR_ERROR_COOLDOWN_MS = 10 * 60 * 1000;
+const MONITOR_CERT_DAYS = Math.max(1, positiveNumber(process.env.MONITOR_CERT_DAYS, 14));
+const MONITOR_ALERT_TELEGRAM_TIMEOUT_MS = 5000;
+
 /* Password reset email. Mail is off until MAIL_HOST is set. */
 const MAIL_HOST = String(process.env.MAIL_HOST || "").trim();
 const MAIL_SECURE = process.env.MAIL_SECURE === "1";
-const MAIL_PORT = Number(String(process.env.MAIL_PORT || "").trim()) || (MAIL_SECURE ? 465 : 587);
+const MAIL_PORT = (() => {
+  const raw = Number(String(process.env.MAIL_PORT || "").trim());
+  return Number.isInteger(raw) && raw >= 1 && raw <= 65535 ? raw : (MAIL_SECURE ? 465 : 587);
+})();
 const MAIL_USER = String(process.env.MAIL_USER || "").trim();
 const MAIL_PASS = String(process.env.MAIL_PASS || "");
 const MAIL_FROM = (() => {
@@ -92,6 +139,16 @@ const MAIL_FROM = (() => {
 })();
 const RESET_TTL_MS = 30 * 60 * 1000;
 const VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
+const TELEGRAM_RETRY_ATTEMPTS = Math.max(1, Math.min(8, Math.floor(positiveNumber(process.env.TELEGRAM_RETRY_ATTEMPTS, 3))));
+const TELEGRAM_RETRY_BASE_MS = Math.min(5000, Math.max(0, positiveNumber(process.env.TELEGRAM_RETRY_BASE_MS, 250)));
+const MAIL_RETRY_ATTEMPTS = Math.max(1, Math.min(8, Math.floor(positiveNumber(process.env.MAIL_RETRY_ATTEMPTS, 3))));
+const MAIL_RETRY_BASE_MS = Math.min(5000, Math.max(0, positiveNumber(process.env.MAIL_RETRY_BASE_MS, 250)));
+const LIST_CACHE_TTL_MS = Math.max(1000, positiveNumber(process.env.LIST_CACHE_TTL_MS, 15 * 1000));
+const CLEANUP_INTERVAL_MS = Math.max(1000, positiveNumber(process.env.CLEANUP_INTERVAL_MS, 60 * 60 * 1000));
+const IDEMPOTENCY_TTL_MS = Math.max(1000, positiveNumber(process.env.IDEMPOTENCY_TTL_MS, 10 * 60 * 1000));
+const LOG_KEEP_DAYS = Math.max(1, positiveNumber(process.env.LOG_KEEP_DAYS, 90));
+const CSP_LOG_KEEP_DAYS = Math.max(1, positiveNumber(process.env.CSP_LOG_KEEP_DAYS, 30));
+const NOTICE_KEEP_DAYS = Math.max(1, positiveNumber(process.env.NOTICE_KEEP_DAYS, 60));
 const MAX_REVIEWER_NOTICES = 50;
 const MAX_ISSUE_REPORTS = 500;
 const ISSUE_CATEGORIES = new Set(["notifications", "popups", "cache", "bot-reply", "client-wrapper", "account", "other"]);
@@ -142,6 +199,24 @@ const MIME = {
 const HIDDEN_STATIC = new Set(["launch.md", ".freebuff-project-files.json"]);
 
 /* ---------- Tiny JSON database ---------- */
+function defaultMonitoringState() {
+  return {
+    startedAt: new Date().toISOString(),
+    checks: {},
+    incidents: [],
+    alerts: [],
+    response: { windowSeconds: Math.round(MONITOR_RESPONSE_WINDOW_MS / 1000), categories: {} },
+    slowRequests: [],
+    errors: [],
+    installFlow: { buckets: {}, lastAlertAt: "" },
+    daily: {},
+    maintenance: { until: "", reason: "", setAt: "", setBy: "" },
+    weekly: { baseAt: "", lastSentAt: "", lastReport: null },
+    lastRunAt: "",
+    lastRuns: {}
+  };
+}
+
 function emptyDB() {
   return {
     users: [],
@@ -168,8 +243,27 @@ function emptyDB() {
     stats: {},
     compat: { clients: {}, checks: {}, requests: {} },
     statusHistory: {},
+    monitoring: defaultMonitoringState(),
     engine: { ...ENGINE_DEFAULTS },
     adminLog: [],
+    reviews: [],
+    collections: [],
+    builderProfiles: [],
+    listingFeedback: [],
+    questions: [],
+    follows: [],
+    contentReports: [],
+    listingEdits: [],
+    builderTokens: [],
+    pushSubscriptions: [],
+    passkeys: [],
+    adminApprovals: [],
+    installs: [],
+    installSessions: [],
+    installConfigs: [],
+    installUpdates: [],
+    cspReports: [],
+    vapid: null,
     signingKey: ""
   };
 }
@@ -204,7 +298,8 @@ function pruneBackups() {
 
 function writeBackupText(text) {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
-  fs.writeFileSync(path.join(BACKUP_DIR, backupFileName()), text);
+  /* Rolling backups hold password hashes and session hashes, so they are encrypted at rest. */
+  fs.writeFileSync(path.join(BACKUP_DIR, backupFileName()), backupCrypto.encryptBackupText(text, DATA_DIR));
   pruneBackups();
 }
 
@@ -240,9 +335,12 @@ const RESTORE_ARRAY_KEYS = [
   ["issueReports", "bug reports"], ["notifications", "notices"], ["takenDown", "taken-down listings"], ["showcaseRequests", "showcase updates"],
   ["reviewerNotices", "reviewer notices"], ["reviewerInvites", "reviewer invites"], ["sync", "settings backups"], ["activity", "activity"],
   ["telegramLinks", "Telegram links"], ["telegramConnected", "Telegram connections"], ["telegramTickets", "Telegram tickets"],
-  ["telegramUpdates", "Telegram updates"], ["passwordResets", "password resets"], ["emailVerifications", "email verifications"], ["reviewerLogins", "reviewer sign-in codes"], ["adminLog", "action log"]
-];
-const RESTORE_OBJECT_KEYS = [["stats", "stats"], ["compat", "compatibility checks"], ["statusHistory", "status history"], ["engine", "review engine settings"]];
+  ["telegramUpdates", "Telegram updates"], ["passwordResets", "password resets"], ["emailVerifications", "email verifications"], ["reviewerLogins", "reviewer sign-in codes"], ["adminLog", "action log"],
+  ["reviews", "reviews"], ["collections", "collections"], ["builderProfiles", "builder profiles"], ["listingFeedback", "listing feedback"], ["questions", "listing questions"],
+  ["follows", "builder follows"], ["contentReports", "content reports"], ["listingEdits", "listing edit requests"], ["builderTokens", "builder API tokens"], ["pushSubscriptions", "push subscriptions"],
+  ["passkeys", "passkeys"], ["adminApprovals", "reviewer approvals"], ["installs", "installed tools"], ["installSessions", "install sessions"],
+  ["installConfigs", "install setups"], ["installUpdates", "install updates"], ["cspReports", "CSP reports"]];
+const RESTORE_OBJECT_KEYS = [["stats", "stats"], ["compat", "compatibility checks"], ["statusHistory", "status history"], ["monitoring", "app health data"], ["engine", "review engine settings"]];
 
 /* Checks a chosen backup file before it may replace the store database. Returns "" when it looks right. */
 function restoreBackupProblem(raw) {
@@ -548,7 +646,8 @@ function loadDB() {
     }
     for (const name of listBackupFiles()) {
       try {
-        const text = fs.readFileSync(path.join(BACKUP_DIR, name), "utf8");
+        const stored = fs.readFileSync(path.join(BACKUP_DIR, name), "utf8");
+        const text = backupCrypto.decryptBackupText(stored, DATA_DIR);
         const parsed = JSON.parse(text);
         if (!isPlainObject(parsed)) continue;
         try { fs.writeFileSync(DB_FILE, text); } catch (writeError) { console.warn("Could not write the restored db.json:", writeError.message); }
@@ -564,6 +663,20 @@ function loadDB() {
 }
 
 const db = loadDB();
+
+/* Short-lived copies of listing lists and search answers. Every database change clears them. */
+const listCache = createTtlCache({ ttlMs: LIST_CACHE_TTL_MS, maxEntries: 120 });
+function invalidateListCache() {
+  listCache.clear();
+}
+
+/* One lock for database writes: tasks run one at a time in arrival order. */
+let dbWriteQueue = Promise.resolve();
+function runWithDbWriteLock(task) {
+  const next = dbWriteQueue.then(task, task);
+  dbWriteQueue = next.catch(() => {});
+  return next;
+}
 
 /* Compact JSON is faster to build and smaller on disk than indented JSON. */
 function saveDB() {
@@ -584,6 +697,220 @@ function saveDB() {
   const tmp = `${DB_FILE}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, text);
   fs.renameSync(tmp, DB_FILE);
+  invalidateListCache();
+}
+
+/* ---------- Background worker and safe delivery helpers ---------- */
+const backgroundQueue = createWorkerQueue();
+
+function queueMail(mail, label = "Email") {
+  if (!mail || !mail.host) return false;
+  backgroundQueue.run("mail", {
+    mail,
+    attempts: MAIL_RETRY_ATTEMPTS,
+    baseDelayMs: MAIL_RETRY_BASE_MS
+  }).then((result) => {
+    if (label) console.log(`${label} sent.`);
+    return result;
+  }).catch((error) => {
+    console.warn(`${label} failed:`, error && error.message ? error.message : error);
+  });
+  return true;
+}
+
+function mailMessageFor(user, subject, text, html = "") {
+  return {
+    host: MAIL_HOST,
+    port: MAIL_PORT,
+    secure: MAIL_SECURE,
+    user: MAIL_USER,
+    pass: MAIL_PASS,
+    from: MAIL_FROM,
+    to: user.email,
+    subject,
+    text,
+    ...(html ? { html } : {})
+  };
+}
+
+/* Run the scanner in the worker thread. If the worker cannot answer, fall back to the same scanner here. */
+async function runScanJob(input) {
+  try {
+    return await backgroundQueue.run("scan", input);
+  } catch (error) {
+    console.warn("Scan worker failed, using direct scan:", error && error.message ? error.message : error);
+    return scanListing(input);
+  }
+}
+
+/* One-time keys for risky actions. A repeated key gets the first result and the action does not run again. */
+const idempotencyRecords = new Map();
+function pruneIdempotencyRecords(now) {
+  for (const [key, entry] of idempotencyRecords) {
+    if (entry.expiresAt <= now) idempotencyRecords.delete(key);
+  }
+  while (idempotencyRecords.size > 500) {
+    idempotencyRecords.delete(idempotencyRecords.keys().next().value);
+  }
+}
+function idempotencyScope(req, method, pathname) {
+  const rawKey = String(req.headers["idempotency-key"] || "").trim();
+  if (!rawKey || rawKey.length > 200) return "";
+  const cookie = parseCookies(req)[COOKIE_NAME] || "";
+  const actor = cookie ? sha256(cookie).slice(0, 24) : `ip:${clientIP(req)}`;
+  return `${actor}|${method}|${pathname}|${rawKey}`;
+}
+function beginIdempotency(req, method, pathname) {
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return null;
+  const key = idempotencyScope(req, method, pathname);
+  if (!key) return null;
+  const now = Date.now();
+  pruneIdempotencyRecords(now);
+  const existing = idempotencyRecords.get(key);
+  if (existing) return existing.done ? { replay: existing } : { wait: existing.promise };
+  const entry = { done: false, status: 0, payload: null, headers: {}, expiresAt: now + IDEMPOTENCY_TTL_MS };
+  let resolveDone;
+  entry.promise = new Promise((resolve) => { resolveDone = resolve; });
+  entry.finish = (status, payload, headers = {}) => {
+    if (entry.done) return;
+    entry.done = true;
+    entry.status = status;
+    entry.payload = payload;
+    entry.headers = headers || {};
+    entry.expiresAt = Date.now() + IDEMPOTENCY_TTL_MS;
+    resolveDone(entry);
+  };
+  idempotencyRecords.set(key, entry);
+  return { entry };
+}
+
+/* ---------- Startup checks and scheduled cleanup ---------- */
+let startupReport = { ok: true, issues: [], checkedAt: "" };
+function ensureDirCheck(dir, label) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.accessSync(dir, fs.constants.W_OK | fs.constants.R_OK);
+    return "";
+  } catch (error) {
+    return `${label} folder is not usable (${cleanText(error.message, 100)}).`;
+  }
+}
+function runStartupChecks() {
+  const issues = [];
+  const shape = emptyDB();
+  let repaired = false;
+  for (const [key, value] of Object.entries(shape)) {
+    if (Array.isArray(value) && !Array.isArray(db[key])) {
+      issues.push(`The database list "${key}" is missing or damaged. Started with an empty list.`);
+      db[key] = [];
+      repaired = true;
+    } else if (isPlainObject(value) && !isPlainObject(db[key])) {
+      issues.push(`The database settings "${key}" are missing or damaged. Started with safe defaults.`);
+      db[key] = JSON.parse(JSON.stringify(value));
+      repaired = true;
+    }
+  }
+  if (typeof db.signingKey !== "string") { db.signingKey = ""; repaired = true; }
+  if (db.vapid !== null && !isPlainObject(db.vapid)) { db.vapid = null; repaired = true; }
+  const folders = [[DATA_DIR, "Data"], [BACKUP_DIR, "Backup"], [MEDIA_DIR, "Media"], [APPROVALS_DIR, "Approvals"], [UPLOAD_DIR, "Upload"]];
+  for (const [dir, label] of folders) {
+    const problem = ensureDirCheck(dir, label);
+    if (problem) issues.push(problem);
+  }
+  const rawPort = String(process.env.PORT || "").trim();
+  if (rawPort && (!/^\d+$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535)) {
+    issues.push(`PORT "${cleanText(rawPort, 20)}" is not a valid port. Using ${PORT} instead.`);
+  }
+  const rawMailPort = String(process.env.MAIL_PORT || "").trim();
+  if (MAIL_HOST && rawMailPort && (!/^\d+$/.test(rawMailPort) || Number(rawMailPort) < 1 || Number(rawMailPort) > 65535)) {
+    issues.push(`MAIL_PORT "${cleanText(rawMailPort, 20)}" is not a valid port. Using ${MAIL_PORT} instead.`);
+  }
+  if (TELEGRAM_BOT_TOKEN && !/^\d+:[A-Za-z0-9_-]+$/.test(TELEGRAM_BOT_TOKEN)) {
+    issues.push("TELEGRAM_BOT_TOKEN does not look like the usual token shape. Telegram calls may fail until it is fixed.");
+  }
+  if (!PUBLIC_URL) issues.push("PUBLIC_URL is not set. Email links use the request host until it is set.");
+  if (!mailConfigured()) issues.push("MAIL_HOST is not set. Email is off; reset links are shown to reviewers instead.");
+  startupReport = { ok: !issues.some((line) => /damaged|not usable|not a valid port|out of range/.test(line)), issues, checkedAt: nowISO() };
+  if (repaired) {
+    try { saveDB(); } catch (error) { console.warn("Startup check could not save the repaired database:", error.message); }
+  }
+  startupReport.issues.forEach((line) => console.warn(`Startup check: ${line}`));
+  if (startupReport.ok) console.log("Startup checks passed: database shape, settings, and folders are ready.");
+  return startupReport;
+}
+
+function dateMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  const parsed = typeof value === "string" && value ? Date.parse(value) : NaN;
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+function pruneRows(key, field, cutoff, max = 0) {
+  if (!Array.isArray(db[key])) return 0;
+  const before = db[key].length;
+  db[key] = db[key].filter((row) => {
+    if (!row || typeof row !== "object") return false;
+    const when = dateMs(row[field]);
+    return !Number.isFinite(when) || when >= cutoff;
+  });
+  if (max && db[key].length > max) db[key] = db[key].slice(0, max);
+  return before - db[key].length;
+}
+function orphanMediaFiles() {
+  if (!fs.existsSync(MEDIA_DIR)) return [];
+  const referenced = new Set();
+  const scanText = (value) => {
+    if (!value) return;
+    if (typeof value === "string") {
+      const match = SAFE_MEDIA_FILE_RE.exec(value);
+      if (match) referenced.add(match[0]);
+    } else if (Array.isArray(value)) {
+      value.forEach(scanText);
+    } else if (typeof value === "object") {
+      if (typeof value.filename === "string" && SAFE_MEDIA_FILE_RE.test(value.filename)) referenced.add(value.filename);
+      Object.values(value).forEach(scanText);
+    }
+  };
+  scanText([db.published, db.submissions, db.takenDown, db.showcaseRequests, db.reviewerNotices, db.listingEdits]);
+  for (const record of Array.isArray(db.media) ? db.media : []) {
+    if (record && record.userId && typeof record.filename === "string" && SAFE_MEDIA_FILE_RE.test(record.filename)) referenced.add(record.filename);
+  }
+  let names = [];
+  try { names = fs.readdirSync(MEDIA_DIR); } catch (error) { return []; }
+  return names.filter((name) => SAFE_MEDIA_FILE_RE.test(name) && !referenced.has(name));
+}
+function runScheduledCleanup() {
+  const now = Date.now();
+  const report = { installSessions: 0, passwordResets: 0, emailVerifications: 0, reviewerLogins: 0, telegramTickets: 0, reviewerInvites: 0, logs: 0, notices: 0, mediaFiles: 0 };
+  for (const key of ["installSessions", "passwordResets", "emailVerifications", "reviewerLogins", "telegramTickets", "reviewerInvites"]) {
+    report[key] = pruneRows(key, "expiresAt", now);
+  }
+  const dayMs = 24 * 60 * 60 * 1000;
+  const logCutoff = now - LOG_KEEP_DAYS * dayMs;
+  report.logs = pruneRows("adminLog", "at", logCutoff, 500)
+    + pruneRows("activity", "timestamp", logCutoff)
+    + pruneRows("cspReports", "at", now - CSP_LOG_KEEP_DAYS * dayMs, 200);
+  report.notices = pruneRows("notifications", "createdAt", now - NOTICE_KEEP_DAYS * dayMs);
+  cleanupStaleUploads();
+  for (const name of orphanMediaFiles()) {
+    try { fs.unlinkSync(path.join(MEDIA_DIR, name)); report.mediaFiles += 1; } catch (error) { /* Already gone. */ }
+  }
+  if (report.mediaFiles) reconcileMediaRecords({ save: false });
+  if (Object.values(report).some((value) => value > 0)) saveDB();
+  return report;
+}
+let cleanupTimer = null;
+function startScheduledCleanup() {
+  if (cleanupTimer) return;
+  cleanupTimer = setInterval(() => {
+    try {
+      const report = runScheduledCleanup();
+      const removed = Object.values(report).reduce((sum, value) => sum + value, 0);
+      if (removed) console.log(`Scheduled cleanup: removed ${removed} old records or files.`);
+    } catch (error) {
+      console.warn("Scheduled cleanup failed:", error && error.message ? error.message : error);
+    }
+  }, CLEANUP_INTERVAL_MS);
+  cleanupTimer.unref();
 }
 
 /* ---------- Small helpers ---------- */
@@ -639,6 +966,10 @@ if (!Array.isArray(db.media)) {
 }
 if (!db.stats || typeof db.stats !== "object" || Array.isArray(db.stats)) {
   db.stats = {};
+  dbMigrated = true;
+}
+if (!isPlainObject(db.monitoring)) {
+  db.monitoring = defaultMonitoringState();
   dbMigrated = true;
 }
 for (const user of db.users) {
@@ -738,14 +1069,59 @@ function verifyPassword(password, user) {
 const LOGIN_DUMMY_SALT = crypto.randomBytes(16).toString("hex");
 const LOGIN_DUMMY_HASH = hashPassword(crypto.randomBytes(16).toString("hex"), LOGIN_DUMMY_SALT);
 
+/* Number of trusted proxy hops in front of the server. TRUST_PROXY=1 means one proxy. */
+function trustProxyHops() {
+  const raw = String(process.env.TRUST_PROXY || "").trim().toLowerCase();
+  if (!raw || raw === "0" || raw === "false" || raw === "off") return 0;
+  if (raw === "true" || raw === "on") return 1;
+  const hops = Number(raw);
+  return Number.isInteger(hops) && hops > 0 ? Math.min(hops, 10) : 0;
+}
+
+function requestOrigin(req) {
+  const host = String(req.headers.host || "").trim();
+  if (!host) return "";
+  const forwarded = trustProxyHops() > 0 ? String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase() : "";
+  const proto = forwarded === "https" || forwarded === "http" ? forwarded : (PUBLIC_URL.startsWith("https://") ? "https" : "http");
+  return `${proto}://${host}`;
+}
+
+/* Optional separate media host. When PUBLIC_MEDIA_URL is set (for example https://media.example.com),
+   new upload links use that host. The server still serves /api/media/<file> for old links. */
+function mediaPublicBase() {
+  const raw = String(process.env.PUBLIC_MEDIA_URL || "").trim().replace(/\/+$/, "");
+  return /^https?:\/\/[^/\s]+$/i.test(raw) ? raw : "";
+}
+
+function mediaPublicURL(filename) {
+  const base = mediaPublicBase();
+  return `${base ? base : ""}/api/media/${filename}`;
+}
+
+function mediaFilenameFromURL(url) {
+  const text = String(url || "").trim();
+  const base = mediaPublicBase();
+  if (base && text.startsWith(`${base}/api/media/`)) return text.slice(base.length + "/api/media/".length);
+  const match = /^\/api\/media\/([^/]+)$/.exec(text);
+  return match ? match[1] : "";
+}
+
 function clientIP(req) {
-  /* Only trust X-Forwarded-For when the server runs behind a proxy you control (TRUST_PROXY=1).
-     Otherwise a client can rotate that header to get a fresh rate-limit bucket. */
-  if (process.env.TRUST_PROXY === "1") {
-    const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
-    if (forwarded) return forwarded;
+  /* Behind trusted proxies, read from the right: each trusted proxy appends the address it saw.
+     The leftmost entries come from the client and can be forged, so they are not used. */
+  const hops = trustProxyHops();
+  if (hops > 0) {
+    const parts = String(req.headers["x-forwarded-for"] || "")
+      .split(",")
+      .map((value) => value.trim())
+      .filter((value) => value && value.length <= 64 && /^[0-9a-fA-F:.\[\]]+$/.test(value));
+    if (parts.length) {
+      const index = Math.max(0, parts.length - hops);
+      const value = parts[index].replace(/^\[|\]$/g, "").replace(/^::ffff:/, "");
+      if (value) return value;
+    }
   }
-  return req.socket.remoteAddress || "unknown";
+  return String(req.socket.remoteAddress || "unknown").replace(/^::ffff:/, "");
 }
 
 /* ---------- Rate limits (in memory) ---------- */
@@ -792,6 +1168,12 @@ const SITE_INLINE_HASHES = (() => {
   }
 })();
 
+function mediaOriginSuffix() {
+  const base = mediaPublicBase();
+  if (!base) return "";
+  try { return ` ${new URL(base).origin}`; } catch (error) { return ""; }
+}
+
 function siteContentSecurityPolicy() {
   return [
     "default-src 'none'",
@@ -799,16 +1181,17 @@ function siteContentSecurityPolicy() {
     ["style-src 'self' https://fonts.googleapis.com", ...SITE_INLINE_HASHES.style].join(" "),
     "style-src-attr 'none'",
     "font-src 'self' https://fonts.gstatic.com",
-    "img-src 'self' data: blob:",
-    "media-src 'self' data: blob:",
+    `img-src 'self' data: blob:${mediaOriginSuffix()}`,
+    `media-src 'self' data: blob:${mediaOriginSuffix()}`,
     "connect-src 'self'",
     "manifest-src 'self'",
     "frame-src 'none'",
-    "worker-src 'none'",
+    "worker-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-    "frame-ancestors 'self' https://web.telegram.org https://telegram.org https://*.telegram.org"
+    "frame-ancestors 'self' https://web.telegram.org https://telegram.org https://*.telegram.org",
+    "report-uri /api/csp-report"
   ].join("; ");
 }
 
@@ -853,6 +1236,9 @@ function sendJSON(req, res, status, payload, extraHeaders = {}) {
     }
   }
   headers["Content-Length"] = body.length;
+  if (typeof res.__recordJson === "function") {
+    try { res.__recordJson(status, payload, extraHeaders); } catch (error) { /* Recording never blocks a reply. */ }
+  }
   res.writeHead(status, baseHeaders(headers));
   res.end(req.method === "HEAD" ? undefined : body);
 }
@@ -898,6 +1284,30 @@ function readJSONBody(req, maxBytes = MAX_BODY) {
       }
     });
     req.on("error", reject);
+  });
+}
+
+/* Raw body for browser reports (application/csp-report or reports+json). */
+function readRawReportBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let done = false;
+    req.on("data", (chunk) => {
+      if (done) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        done = true;
+        const error = new Error("Report is too large.");
+        error.status = 413;
+        reject(error);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => { if (!done) resolve(Buffer.concat(chunks)); });
+    req.on("error", (error) => { if (!done) reject(error); });
   });
 }
 
@@ -1035,11 +1445,14 @@ function sessionPlace(req) {
   return parts.join(", ");
 }
 
-function createSession(user, req, timezone) {
+function createSession(user, req, timezone, options = {}) {
   pruneSessions();
   const token = crypto.randomBytes(32).toString("base64url");
   const now = Date.now();
   const stamp = new Date(now).toISOString();
+  const ip = req ? clientIP(req) : "";
+  const device = req ? describeDevice(req) : "Unknown device";
+  const place = req ? sessionPlace(req) : "";
   db.sessions.push({
     id: newId("ses"),
     tokenHash: sha256(token),
@@ -1047,12 +1460,423 @@ function createSession(user, req, timezone) {
     createdAt: stamp,
     lastSeenAt: stamp,
     expiresAt: now + sessionMaxAgeMs(user),
-    device: req ? describeDevice(req) : "Unknown device",
-    place: req ? sessionPlace(req) : "",
-    timezone: cleanText(timezone, 60)
+    device,
+    ip: cleanText(ip, 64),
+    place,
+    timezone: cleanText(timezone, 60),
+    csrfToken: crypto.randomBytes(24).toString("base64url")
   });
+  /* Email the owner when the account signs in from a new device or address. */
+  const previousIp = String(user.lastSignInIp || "");
+  const previousDevice = String(user.lastSignInDevice || "");
+  const newSignIn = Boolean(user.lastSignInAt) && !options.silent && (previousIp !== ip || previousDevice !== device);
+  user.lastSignInAt = stamp;
+  user.lastSignInIp = ip;
+  user.lastSignInDevice = device;
   saveDB();
+  if (newSignIn) {
+    sendSecurityAlert(user, "New sign-in to your TeleForge account", [
+      `Device: ${device}`,
+      `Address: ${ip || "unknown"}`,
+      place ? `Place: ${place}` : "",
+      `Time: ${stamp}`,
+      "",
+      "If this was not you, change your password and sign out other devices now."
+    ].filter(Boolean).join("\n"));
+  }
   return token;
+}
+
+function sessionForToken(token) {
+  if (!token) return null;
+  const tokenHash = sha256(token);
+  return db.sessions.find((item) => item && item.tokenHash === tokenHash) || null;
+}
+
+/* Every signed-in session has a CSRF token. Older sessions get one the next time they load /api/me. */
+function ensureSessionCsrf(req) {
+  const session = sessionForToken(parseCookies(req)[COOKIE_NAME]);
+  if (!session) return "";
+  if (!session.csrfToken) {
+    session.csrfToken = crypto.randomBytes(24).toString("base64url");
+    saveDB();
+  }
+  return session.csrfToken;
+}
+
+function csrfForToken(token) {
+  const session = sessionForToken(token);
+  return session && session.csrfToken ? session.csrfToken : "";
+}
+
+/* Security alert email. Off when mail is not set up; sending runs in the background worker. */
+async function sendSecurityAlert(user, subject, text) {
+  if (!user || !user.email || !mailConfigured()) return;
+  queueMail(mailMessageFor(user, subject, `Hi ${user.name || "there"},\n\n${text}\n\nTeleForge security`), "Security alert email");
+}
+
+function emailSecurityAlert(user, subject, text) {
+  sendSecurityAlert(user, subject, text).catch(() => {});
+}
+
+function emailAdminsAlert(excludeUserId, subject, text) {
+  db.users.filter((user) => user && user.role === "admin" && !user.suspended && user.id !== excludeUserId && user.email).forEach((user) => {
+    emailSecurityAlert(user, subject, text);
+  });
+}
+
+/* ---------- Two-person approval for risky reviewer actions ---------- */
+const APPROVALS_DIR = path.join(DATA_DIR, "approvals");
+const APPROVAL_TTL_MS = 30 * 60 * 1000;
+
+function activeAdminCount() {
+  return db.users.filter((user) => user && user.role === "admin" && !user.suspended).length;
+}
+
+function isLastAdmin(target) {
+  return target.role === "admin" && db.users.filter((user) => user.role === "admin").length <= 1;
+}
+
+function publicAdminApproval(row) {
+  return {
+    id: row.id,
+    action: row.action,
+    targetId: row.targetId || "",
+    targetLabel: row.targetLabel || "",
+    summary: row.summary || "",
+    requestedBy: row.requestedBy || "",
+    requestedByEmail: row.requestedByEmail || "",
+    requestedByName: row.requestedByName || "",
+    requestedAt: row.requestedAt || null,
+    expiresAt: row.expiresAt || null,
+    status: row.status || "pending",
+    approvedByEmail: row.approvedByEmail || "",
+    approvedAt: row.approvedAt || null
+  };
+}
+
+function removeApprovalFile(row) {
+  if (!row || !row.backupFile) return;
+  try { fs.unlinkSync(path.join(APPROVALS_DIR, path.basename(row.backupFile))); } catch (error) { /* Already gone. */ }
+}
+
+function pruneAdminApprovals() {
+  if (!Array.isArray(db.adminApprovals)) db.adminApprovals = [];
+  const now = Date.now();
+  let changed = false;
+  db.adminApprovals.forEach((row) => {
+    if (row && row.status === "pending" && Date.parse(row.expiresAt) <= now) {
+      row.status = "expired";
+      removeApprovalFile(row);
+      changed = true;
+    }
+  });
+  if (db.adminApprovals.length > 100) {
+    db.adminApprovals.slice(100).forEach(removeApprovalFile);
+    db.adminApprovals = db.adminApprovals.slice(0, 100);
+    changed = true;
+  }
+  if (changed) saveDB();
+  return changed;
+}
+
+function pendingAdminApprovals() {
+  pruneAdminApprovals();
+  return (Array.isArray(db.adminApprovals) ? db.adminApprovals : []).filter((row) => row && row.status === "pending").map(publicAdminApproval);
+}
+
+function createAdminApproval(admin, data) {
+  if (!Array.isArray(db.adminApprovals)) db.adminApprovals = [];
+  const now = Date.now();
+  const row = {
+    id: newId("apr"),
+    status: "pending",
+    requestedBy: admin.id,
+    requestedByEmail: admin.email || "",
+    requestedByName: admin.name || admin.email || "Reviewer",
+    requestedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + APPROVAL_TTL_MS).toISOString(),
+    ...data
+  };
+  db.adminApprovals.unshift(row);
+  return row;
+}
+
+function pendingApprovalFor(action, targetId) {
+  return (Array.isArray(db.adminApprovals) ? db.adminApprovals : []).find((row) => row && row.status === "pending" && row.action === action && row.targetId === targetId) || null;
+}
+
+function nextAdminApproval(admin, data, duplicateMessage) {
+  pruneAdminApprovals();
+  if (pendingApprovalFor(data.action, data.targetId)) throw fail(409, duplicateMessage);
+  return createAdminApproval(admin, data);
+}
+
+function closeAdminApproval(admin, row, status) {
+  row.status = status;
+  row.approvedBy = admin.id;
+  row.approvedByEmail = admin.email;
+  row.approvedAt = nowISO();
+}
+
+function pendingApprovalBody(approval, view, message) {
+  return { ...view, pendingApproval: publicAdminApproval(approval), message };
+}
+
+function finishAdminApproval(admin, row, message, extra = {}) {
+  closeAdminApproval(admin, row, "approved");
+  logAdmin(admin, "approval-approve", `Approved the ${row.action} request from ${row.requestedByEmail || "a reviewer"}: ${row.summary || ""}`);
+  saveDB();
+  return { ...adminPanelView(), approvalResult: { action: row.action, message }, ...extra };
+}
+
+function applyRoleChange(admin, target, role) {
+  target.role = role;
+  target.roleChangedAt = nowISO();
+  target.roleChangedBy = admin.email;
+  /* The new role takes effect at once: end their sessions and pending sign-in codes. */
+  db.sessions = db.sessions.filter((session) => session.userId !== target.id);
+  db.reviewerLogins = (Array.isArray(db.reviewerLogins) ? db.reviewerLogins : []).filter((row) => row && row.userId !== target.id);
+  if (role === "admin") {
+    notifyUser(target.id, {
+      kind: "account",
+      title: "You are now a reviewer",
+      body: "You can open the admin panel from your account dialog or the phone menu. Sign in again first.",
+      href: "#browse"
+    });
+  } else {
+    notifyUser(target.id, {
+      kind: "account",
+      title: "Reviewer access removed",
+      body: "Your account is now a member account. Your saved list and submissions stay. Sign in again first.",
+      href: "#library"
+    });
+  }
+  logAdmin(admin, "user-role", `${role === "admin" ? "Made" : "Removed"} reviewer access ${role === "admin" ? "for" : "from"} ${target.name} (${target.email})`);
+  emailSecurityAlert(target, role === "admin" ? "You are now a reviewer on TeleForge" : "Your reviewer access was removed", `A reviewer changed your account role to ${role === "admin" ? "reviewer" : "member"}. Sign in again to use the new role.`);
+  emailAdminsAlert(admin.id, "Reviewer role changed", `${admin.email} changed ${target.name} (${target.email}) to ${role === "admin" ? "reviewer" : "member"}.`);
+  saveDB();
+}
+
+function applySuspendChange(admin, target, suspended) {
+  if (suspended) {
+    target.suspended = true;
+    target.suspendedAt = nowISO();
+    target.suspendedBy = admin.email;
+    db.sessions = db.sessions.filter((session) => session.userId !== target.id);
+    db.reviewerLogins = (Array.isArray(db.reviewerLogins) ? db.reviewerLogins : []).filter((row) => row && row.userId !== target.id);
+    logAdmin(admin, "user-suspend", `Suspended ${target.name} (${target.email}) and signed them out on every device`);
+    emailAdminsAlert(admin.id, "Account suspended", `${admin.email} suspended ${target.name} (${target.email}).`);
+  } else {
+    delete target.suspended;
+    delete target.suspendedAt;
+    delete target.suspendedBy;
+    notifyUser(target.id, {
+      kind: "account",
+      title: "Your account was restored",
+      body: "You can sign in again. Your saved list and submissions are still here.",
+      href: "#browse"
+    });
+    logAdmin(admin, "user-restore", `Restored ${target.name} (${target.email})`);
+  }
+  saveDB();
+}
+
+async function performLiveTakedown(req, admin, submission, note) {
+  applyReviewDecision(submission, { status: "rejected", note, reviewer: admin.email, auto: false, req });
+  logAdmin(admin, "reject", `Rejected or took down ${submission.name}`, { ref: submission.ref });
+  saveDB();
+  await emailReviewDecision(req, submission, { approved: false, note });
+  emailAdminsAlert(admin.id, "Live listing taken down", `${submission.name} was taken down by ${admin.email}.\nNote: ${note}`);
+}
+
+/* Replace the live store with a checked backup. Returns how many media files were applied. */
+function performStoreRestore(req, admin, raw, mediaEntries) {
+  const previous = JSON.parse(JSON.stringify(db));
+  /* Keep the database this restore replaces, even when the rolling backup is not due yet. */
+  let previousText = JSON.stringify(previous);
+  try {
+    const currentText = fs.readFileSync(DB_FILE, "utf8");
+    JSON.parse(currentText);
+    previousText = currentText;
+  } catch (error) { /* Use the in-memory copy. */ }
+  writeBackupText(previousText);
+  const token = parseCookies(req)[COOKIE_NAME];
+  const tokenHash = token ? sha256(token) : "";
+  /* Copy only known database keys. Unknown keys and legacy prototype keys are dropped. */
+  const restored = emptyDB();
+  for (const key of Object.keys(restored)) {
+    if (Object.prototype.hasOwnProperty.call(raw, key)) restored[key] = raw[key];
+  }
+  for (const [key] of RESTORE_ARRAY_KEYS) {
+    if (!Array.isArray(restored[key])) restored[key] = [];
+  }
+  for (const [key] of RESTORE_OBJECT_KEYS) {
+    if (!isPlainObject(restored[key])) restored[key] = emptyDB()[key];
+  }
+  if (typeof restored.signingKey !== "string") restored.signingKey = "";
+  /* Keep the current VAPID keys when an older backup has none, so existing push devices still work. */
+  if (!isPlainObject(restored.vapid) || typeof restored.vapid.publicKey !== "string" || !isPlainObject(restored.vapid.jwk)) {
+    restored.vapid = isPlainObject(previous.vapid) ? previous.vapid : null;
+  }
+  /* Accounts made before email verification existed count as verified. */
+  for (const user of restored.users) {
+    if (isPlainObject(user) && typeof user.emailVerifiedAt === "undefined") user.emailVerifiedAt = user.createdAt || nowISO();
+  }
+  /* Keep the reviewer who pressed Restore able to check the result and undo it. */
+  let me = restored.users.find((user) => isPlainObject(user) && (user.id === admin.id || String(user.email).toLowerCase() === String(admin.email).toLowerCase()));
+  if (me) {
+    me.role = "admin";
+    me.suspended = false;
+  } else {
+    const mine = previous.users.find((user) => isPlainObject(user) && (user.id === admin.id || user.email === admin.email));
+    if (mine) {
+      me = { ...mine, role: "admin", suspended: false };
+      restored.users.push(me);
+    }
+  }
+  if (tokenHash && me && !restored.sessions.some((session) => isPlainObject(session) && session.tokenHash === tokenHash)) {
+    const mineSession = previous.sessions.find((session) => isPlainObject(session) && session.tokenHash === tokenHash);
+    restored.sessions.push(mineSession || {
+      id: newId("ses"),
+      tokenHash,
+      userId: me.id,
+      createdAt: nowISO(),
+      lastSeenAt: nowISO(),
+      expiresAt: Date.now() + sessionMaxAgeMs(me),
+      device: describeDevice(req)
+    });
+  }
+  let appliedMedia = 0;
+  try {
+    Object.keys(db).forEach((key) => { delete db[key]; });
+    Object.assign(db, restored);
+    /* Switch the database first. Media files change only after the new state is on disk. */
+    saveDB();
+    appliedMedia = applyRestoredMedia(mediaEntries);
+    /* Keep db.media matched to the disk: restored files stay, extra files stay with no owner. */
+    reconcileMediaRecords({ save: false });
+    logAdmin(admin, "backup-restore", `Restored the store ${appliedMedia ? "from a backup archive" : "database from a backup file"}: ${db.users.length} accounts, ${db.published.length} live listings, ${db.submissions.length} submissions, ${db.issueReports.length} bug reports, ${db.saved.length} saved entries${appliedMedia ? `, and restored ${appliedMedia} media file${appliedMedia === 1 ? "" : "s"}` : ""}. The previous database was kept in data/backups/.`);
+    saveDB();
+  } catch (error) {
+    /* Put the old database back if the switch or the media copy fails. */
+    Object.keys(db).forEach((key) => { delete db[key]; });
+    Object.assign(db, previous);
+    try {
+      reconcileMediaRecords({ save: false });
+      saveDB();
+    } catch (rollbackError) {
+      console.warn("Restore rollback failed:", rollbackError.message);
+    }
+    throw error;
+  }
+  return appliedMedia;
+}
+
+function isBackupArchive(req) {
+  const contentType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+  return contentType === "application/x-tar" || contentType === "application/tar" || contentType === "application/octet-stream";
+}
+
+/* Read a backup upload the same way for preview and restore. The caller removes workDir when present. */
+async function readRestoreUpload(req, admin, { requirePassword = false } = {}) {
+  const isArchive = isBackupArchive(req);
+  const headerPassword = String(req.headers["x-confirm-password"] || "");
+  if (requirePassword && isArchive) checkReviewerPassword(admin, headerPassword, "restore the store", "restore-confirm");
+  let workDir = "";
+  try {
+    if (isArchive) {
+      fs.mkdirSync(BACKUP_DIR, { recursive: true });
+      workDir = fs.mkdtempSync(path.join(BACKUP_DIR, ".restore-"));
+      const archivePath = path.join(workDir, "upload.tar");
+      await saveArchiveUpload(req, archivePath, BACKUP_ARCHIVE_LIMIT);
+      const extracted = await extractBackupArchive(archivePath, workDir);
+      return { isArchive: true, archivePath, raw: extracted.raw, mediaEntries: extracted.media, workDir };
+    }
+    let body;
+    try {
+      body = await readJSONBody(req, RESTORE_BODY_LIMIT);
+    } catch (error) {
+      if (error.status === 413) throw fail(413, "The backup file is too large. The limit is 12 MB.");
+      throw error;
+    }
+    if (requirePassword) {
+      checkReviewerPassword(admin, body.confirmPassword != null ? body.confirmPassword : headerPassword, "restore the store", "restore-confirm");
+    }
+    return { isArchive: false, archivePath: "", raw: isPlainObject(body.backup) ? body.backup : null, mediaEntries: [], workDir: "" };
+  } catch (error) {
+    if (workDir) fs.rmSync(workDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function storeApprovalBackup(approval, upload) {
+  fs.mkdirSync(APPROVALS_DIR, { recursive: true });
+  const filename = `${approval.id}.${upload.isArchive ? "tar" : "json"}`;
+  const stored = upload.isArchive ? fs.readFileSync(upload.archivePath).toString("base64") : JSON.stringify(upload.raw);
+  fs.writeFileSync(path.join(APPROVALS_DIR, filename), backupCrypto.encryptBackupText(stored, DATA_DIR), { mode: 0o600 });
+  approval.backupFile = filename;
+}
+
+/* Read the encrypted backup saved with a pending restore request. The caller removes workDir when present. */
+async function loadApprovalBackup(row) {
+  if (!row.backupFile) throw fail(400, "This restore request has no backup file.");
+  const storedPath = path.join(APPROVALS_DIR, path.basename(row.backupFile));
+  const storedText = backupCrypto.decryptBackupText(fs.readFileSync(storedPath, "utf8"), DATA_DIR);
+  if (!row.backupFile.endsWith(".tar")) return { raw: JSON.parse(storedText), mediaEntries: [], workDir: "" };
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const workDir = fs.mkdtempSync(path.join(BACKUP_DIR, ".approve-"));
+  try {
+    const archivePath = path.join(workDir, "upload.tar");
+    fs.writeFileSync(archivePath, Buffer.from(storedText, "base64"), { mode: 0o600 });
+    const extracted = await extractBackupArchive(archivePath, workDir);
+    return { raw: extracted.raw, mediaEntries: extracted.media, workDir };
+  } catch (error) {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function restoredCounts(appliedMedia) {
+  return {
+    users: db.users.length,
+    live: db.published.length,
+    submissions: db.submissions.length,
+    reports: db.issueReports.length,
+    media: appliedMedia
+  };
+}
+
+/* Per-account sign-in slow-down. After several wrong passwords the account waits for a while. */
+const loginFailures = new Map();
+const LOGIN_FAIL_LIMIT = 6;
+const LOGIN_LOCK_MS = 15 * 60 * 1000;
+const LOGIN_FAIL_WINDOW_MS = 15 * 60 * 1000;
+
+function loginLockRemaining(email) {
+  const entry = loginFailures.get(email);
+  if (!entry) return 0;
+  if (entry.lockedUntil && entry.lockedUntil > Date.now()) return entry.lockedUntil - Date.now();
+  if (entry.resetAt <= Date.now()) loginFailures.delete(email);
+  return 0;
+}
+
+function noteLoginFailure(email) {
+  const now = Date.now();
+  let entry = loginFailures.get(email);
+  if (!entry || entry.resetAt <= now) entry = { count: 0, resetAt: now + LOGIN_FAIL_WINDOW_MS, lockedUntil: 0 };
+  entry.count += 1;
+  if (entry.count >= LOGIN_FAIL_LIMIT) {
+    entry.lockedUntil = now + LOGIN_LOCK_MS;
+    entry.count = 0;
+    entry.resetAt = now + LOGIN_LOCK_MS;
+  }
+  loginFailures.set(email, entry);
+  return entry;
+}
+
+function clearLoginFailures(email) {
+  loginFailures.delete(email);
 }
 
 /* Last-seen is written at most once a minute per session, so page loads do not hammer the disk. */
@@ -1076,6 +1900,7 @@ function sessionView(session, currentHash) {
     id: session.id,
     device: session.device || "Unknown device",
     place: session.place || "",
+    ip: session.ip || "",
     timezone: session.timezone || "",
     createdAt: session.createdAt || null,
     lastSeenAt: session.lastSeenAt || session.createdAt || null,
@@ -1292,6 +2117,13 @@ function meState(user) {
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
       .map(publicSubmission),
     connected: connectedFor(user.id),
+    collections: collectionsFor(user.id),
+    profile: builderProfileFor(user.id),
+    following: followingIdsFor(user.id),
+    notifySettings: notifyPrefsFor(user.id),
+    pushSubscriptions: pushSubscriptionCount(user.id),
+    listingEdits: listingEditsFor(user.id),
+    apiToken: builderTokenStatus(user.id),
     telegram: { linked: Boolean(link), username: link ? link.username : "", linkedAt: link ? link.linkedAt : null },
     unreadNotifications: unreadNotificationCount(user.id)
   };
@@ -1305,6 +2137,9 @@ function adminCounts() {
   });
   db.showcaseRequests.forEach((request) => {
     if (request.status === "pending" || request.status === "changes_requested" || request.status === "rejected") counts[request.status] += 1;
+  });
+  (Array.isArray(db.listingEdits) ? db.listingEdits : []).forEach((edit) => {
+    if (edit.status === "pending" || edit.status === "changes_requested" || edit.status === "rejected") counts[edit.status] += 1;
   });
   return counts;
 }
@@ -1449,15 +2284,13 @@ function recordExtensionStat(extId, action) {
   const entry = db.stats[extId] || { total: { views: 0, adds: 0, connects: 0 }, daily: {} };
   if (!entry.total || typeof entry.total !== "object") entry.total = { views: 0, adds: 0, connects: 0 };
   entry.total[field] = Math.max(0, Number(entry.total[field]) || 0) + 1;
-  if (action !== "connect") {
-    if (!entry.daily || typeof entry.daily !== "object") entry.daily = {};
-    const day = statsDayKey();
-    const bucket = entry.daily[day] && typeof entry.daily[day] === "object" ? entry.daily[day] : { views: 0, adds: 0 };
-    bucket[field] = Math.max(0, Number(bucket[field]) || 0) + 1;
-    entry.daily[day] = bucket;
-    const cutoff = statsDayKey(Date.now() - STATS_KEEP_DAYS * 24 * 60 * 60 * 1000);
-    Object.keys(entry.daily).forEach((key) => { if (key < cutoff) delete entry.daily[key]; });
-  }
+  if (!entry.daily || typeof entry.daily !== "object") entry.daily = {};
+  const day = statsDayKey();
+  const bucket = entry.daily[day] && typeof entry.daily[day] === "object" ? entry.daily[day] : { views: 0, adds: 0, connects: 0 };
+  bucket[field] = Math.max(0, Number(bucket[field]) || 0) + 1;
+  entry.daily[day] = bucket;
+  const cutoff = statsDayKey(Date.now() - STATS_KEEP_DAYS * 24 * 60 * 60 * 1000);
+  Object.keys(entry.daily).forEach((key) => { if (key < cutoff) delete entry.daily[key]; });
   db.stats[extId] = entry;
   return true;
 }
@@ -1476,7 +2309,7 @@ function statsForUser(userId) {
     for (let i = STATS_DAY_COUNT - 1; i >= 0; i -= 1) {
       const date = statsDayKey(Date.now() - i * 24 * 60 * 60 * 1000);
       const bucket = (entry.daily && entry.daily[date]) || {};
-      daily.push({ date, views: Math.max(0, Number(bucket.views) || 0), adds: Math.max(0, Number(bucket.adds) || 0) });
+      daily.push({ date, views: Math.max(0, Number(bucket.views) || 0), adds: Math.max(0, Number(bucket.adds) || 0), connects: Math.max(0, Number(bucket.connects) || 0) });
     }
     listings.push({
       id,
@@ -1544,16 +2377,757 @@ function notifyUser(userId, { kind = "update", title = "", body = "", href = "" 
   };
   db.notifications.unshift(item);
   let kept = 0;
-  db.notifications = db.notifications.filter((row) => {
+db.notifications = db.notifications.filter((row) => {
     if (row.userId !== userId) return true;
     kept += 1;
     return kept <= MAX_NOTIFICATIONS_PER_USER;
   });
+  void deliverPushForNotification(userId, item);
   return item;
 }
 
 function notifyAdmins(payload) {
   db.users.filter((user) => user.role === "admin").forEach((admin) => notifyUser(admin.id, payload));
+}
+
+/* ---------- Community features: reviews, builder profiles, collections, feedback, questions ---------- */
+function listingIsLive(extId) {
+  if (!extId) return false;
+  if (BUILTIN_NAMES.has(extId)) return true;
+  return db.published.some((pub) => pub.id === extId);
+}
+
+/* The account that owns a live listing. New rows store ownerId; older rows find it through the submission. */
+function pubOwnerId(pub) {
+  if (!pub) return "";
+  const sub = db.submissions.find((item) => item.ref && item.ref === pub.ref);
+  return (sub && sub.userId) || pub.ownerId || "";
+}
+
+function pubOwnerInfo(pub) {
+  const id = pubOwnerId(pub);
+  if (!id) return null;
+  const user = db.users.find((item) => item.id === id);
+  return { id, name: (user && user.name) || "Builder" };
+}
+
+function publicReleases(pub) {
+  return (Array.isArray(pub && pub.releases) ? pub.releases : [])
+    .filter((item) => item && item.version)
+    .slice(0, 20)
+    .map((item) => ({ version: item.version || "", title: item.title || "", notes: item.notes || "", by: item.by || "", publishedAt: item.publishedAt || "" }));
+}
+
+function reviewSummaryFor(extId) {
+  const rows = (Array.isArray(db.reviews) ? db.reviews : []).filter((row) => row && row.extId === extId && contentVisible(row));
+  const count = rows.length;
+  const sum = rows.reduce((total, row) => total + (Number(row.rating) || 0), 0);
+  return { average: count ? Math.round((sum / count) * 10) / 10 : 0, count };
+}
+
+function publicReview(row) {
+  const user = db.users.find((item) => item.id === row.userId);
+  return {
+    id: row.id || "",
+    rating: Math.max(1, Math.min(5, Number(row.rating) || 5)),
+    text: row.text || "",
+    author: (user && user.name) || row.author || "Telegram user",
+    createdAt: row.createdAt || "",
+    updatedAt: row.updatedAt || null
+  };
+}
+
+function reviewsFor(extId) {
+  const rows = (Array.isArray(db.reviews) ? db.reviews : [])
+    .filter((row) => row && row.extId === extId && contentVisible(row))
+    .sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
+  return { extId, ...reviewSummaryFor(extId), reviews: rows.slice(0, 50).map(publicReview) };
+}
+
+function userConnectedExt(userId, extId) {
+  return db.telegramConnected.some((item) => item.userId === userId && item.extId === extId);
+}
+
+function feedbackSummary(extId) {
+  const rows = (Array.isArray(db.listingFeedback) ? db.listingFeedback : []).filter((row) => row && row.extId === extId && contentVisible(row));
+  const works = rows.filter((row) => row.kind === "works").length;
+  const broken = rows.filter((row) => row.kind === "broken").length;
+  return {
+    extId,
+    works,
+    broken,
+    total: works + broken,
+    recentBroken: rows.filter((row) => row.kind === "broken").slice(0, 5).map((row) => ({ note: row.note || "", createdAt: row.createdAt || "" }))
+  };
+}
+
+/* Broken-link reports for the admin panel, newest first. */
+function feedbackPanelRows() {
+  return (Array.isArray(db.listingFeedback) ? db.listingFeedback : [])
+    .filter((row) => row && row.kind === "broken" && contentVisible(row))
+    .slice(0, 50)
+    .map((row) => ({
+      id: row.id || "",
+      extId: row.extId || "",
+      name: extensionName(row.extId) || row.extId || "Listing",
+      note: row.note || "",
+      userName: row.userName || "",
+      createdAt: row.createdAt || ""
+    }));
+}
+
+function publicQuestion(row) {
+  const answer = visibleAnswer(row);
+  return {
+    id: row.id || "",
+    extId: row.extId || "",
+    name: row.name || "A visitor",
+    text: row.text || "",
+    createdAt: row.createdAt || "",
+    answer: answer ? { text: answer.text || "", by: answer.by || "", at: answer.at || "" } : null
+  };
+}
+
+function questionsFor(extId) {
+  return (Array.isArray(db.questions) ? db.questions : [])
+    .filter((row) => row && row.extId === extId && contentVisible(row))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, 50)
+    .map(publicQuestion);
+}
+
+function builderProfileFor(userId) {
+  const row = (Array.isArray(db.builderProfiles) ? db.builderProfiles : []).find((item) => item && item.userId === userId);
+  return { bio: (row && row.bio) || "", updatedAt: (row && row.updatedAt) || null };
+}
+
+function builderListingsFor(userId) {
+  return db.published.filter((pub) => pubOwnerId(pub) === userId);
+}
+
+function collectionsFor(userId) {
+  return (Array.isArray(db.collections) ? db.collections : [])
+    .filter((row) => row && row.userId === userId)
+    .sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)))
+    .map((row) => ({
+      id: row.id,
+      name: row.name || "Collection",
+      shareId: row.shareId || "",
+      extIds: Array.isArray(row.extIds) ? row.extIds : [],
+      createdAt: row.createdAt || "",
+      updatedAt: row.updatedAt || ""
+    }));
+}
+
+function publicCollection(row) {
+  if (!row) return null;
+  const owner = db.users.find((item) => item.id === row.userId);
+  return {
+    shareId: row.shareId || "",
+    name: row.name || "Collection",
+    ownerName: (owner && owner.name) || "A TeleForge user",
+    extIds: Array.isArray(row.extIds) ? row.extIds : [],
+    createdAt: row.createdAt || "",
+    updatedAt: row.updatedAt || ""
+  };
+}
+
+function newShareId() {
+  const alphabet = "abcdefghijkmnpqrstuvwxyz23456789";
+  let out = "";
+  for (let i = 0; i < 12; i += 1) out += alphabet[crypto.randomInt(alphabet.length)];
+  return out;
+}
+
+function saverIdsFor(extId) {
+  return Array.from(new Set((Array.isArray(db.saved) ? db.saved : []).filter((row) => row && row.extId === extId && row.userId).map((row) => row.userId)));
+}
+
+/* Tell the accounts that saved a listing about a new version or a compatibility change. */
+async function notifySavers(req, extId, { title, body, emailSubject, emailText, followersOf = "" }) {
+  const ids = saverIdsFor(extId);
+  const ownerId = followersOf || "";
+  if (ownerId) {
+    followerIdsFor(ownerId).forEach((userId) => {
+      if (userId !== ownerId && !ids.includes(userId)) ids.push(userId);
+    });
+  }
+  let noted = 0;
+  ids.forEach((userId) => {
+    if (notifyUser(userId, { kind: "update", title, body, href: `#/extension/${extId}` })) noted += 1;
+  });
+  if (noted) saveDB();
+  if (!mailConfigured() || !emailSubject) return noted;
+  const base = siteBaseURL(req) || "";
+  const link = base ? `${base}/#/extension/${extId}` : "";
+  for (const userId of ids.slice(0, 200)) {
+    if (!notifyPrefAllows(userId, "updates")) continue;
+    const user = db.users.find((item) => item.id === userId);
+    if (!user || !user.email) continue;
+    queueMail(mailMessageFor(user, emailSubject, `${emailText}${link ? `\n\nOpen in TeleForge: ${link}` : ""}\n`), "Alert email");
+  }
+  return noted;
+}
+
+/* Email the builder of a live listing about a question or a save. Mail failures are logged only. */
+async function emailBuilder(req, pub, subject, text) {
+  if (!mailConfigured()) return false;
+  const owner = db.users.find((item) => item.id === pubOwnerId(pub));
+  if (owner && !notifyPrefAllows(owner.id, "questions")) return false;
+  const sub = db.submissions.find((item) => item.ref && item.ref === pub.ref);
+  const to = (owner && owner.email) || (sub && sub.builderEmail) || "";
+  if (!to) return false;
+  const base = siteBaseURL(req) || "";
+  const link = base ? `${base}/#/extension/${pub.id}` : "";
+  return queueMail({ ...mailMessageFor({ email: to }, subject, `${text}${link ? `\n\nOpen in TeleForge: ${link}` : ""}\n`) }, "Builder email");
+}
+
+/* ---------- Community extras: follows, moderation, listing edits, builder tokens, push, previews ---------- */
+const NOTIFY_PREF_KEYS = ["updates", "questions", "decisions"];
+const PUSH_SUBSCRIPTION_LIMIT = 5;
+
+function contentVisible(row) {
+  return Boolean(row) && !row.hidden && !row.removed;
+}
+
+function visibleAnswer(row) {
+  const answer = row && row.answer && typeof row.answer === "object" ? row.answer : null;
+  return answer && answer.text && !answer.hidden && !answer.removed ? answer : null;
+}
+
+function moderationState(row) {
+  if (!row) return "visible";
+  return row.removed ? "removed" : row.hidden ? "hidden" : "visible";
+}
+
+function notifyPrefsFor(userId) {
+  const user = db.users.find((item) => item.id === userId);
+  const saved = user && user.notifyPrefs && typeof user.notifyPrefs === "object" ? user.notifyPrefs : {};
+  const out = {};
+  NOTIFY_PREF_KEYS.forEach((key) => { out[key] = saved[key] !== false; });
+  return out;
+}
+
+function notifyPrefAllows(userId, key) {
+  if (!key || !NOTIFY_PREF_KEYS.includes(key)) return true;
+  return notifyPrefsFor(userId)[key];
+}
+
+function followerIdsFor(builderId) {
+  return Array.from(new Set((Array.isArray(db.follows) ? db.follows : [])
+    .filter((row) => row && row.builderId === builderId && row.userId && row.userId !== builderId)
+    .map((row) => row.userId)));
+}
+
+function followingIdsFor(userId) {
+  return Array.from(new Set((Array.isArray(db.follows) ? db.follows : [])
+    .filter((row) => row && row.userId === userId && row.builderId)
+    .map((row) => row.builderId)));
+}
+
+function pushSubscriptionCount(userId) {
+  return (Array.isArray(db.pushSubscriptions) ? db.pushSubscriptions : []).filter((row) => row && row.userId === userId).length;
+}
+
+async function emailFollowersNewListing(req, builderId, listing) {
+  if (!mailConfigured() || !listing || !listing.id) return;
+  const base = siteBaseURL(req) || "";
+  const link = base ? `${base}/extension/${listing.id}` : "";
+  for (const userId of followerIdsFor(builderId).slice(0, 200)) {
+    if (!notifyPrefAllows(userId, "updates")) continue;
+    const user = db.users.find((item) => item.id === userId);
+    if (!user || !user.email) continue;
+    queueMail(mailMessageFor(user, `${listing.name} is live on TeleForge`, `A builder you follow published a new listing: ${listing.name}.${link ? `\n\nOpen in TeleForge: ${link}` : ""}\n`), "Follower email");
+  }
+}
+
+/* ----- Web push ----- */
+/* Only real browser push services may receive a server request. Local addresses are allowed only for tests. */
+const PUSH_ENDPOINT_HOSTS = [
+  /(^|\.)fcm\.googleapis\.com$/,
+  /^android\.googleapis\.com$/,
+  /(^|\.)push\.services\.mozilla\.com$/,
+  /(^|\.)notify\.windows\.com$/,
+  /(^|\.)push\.apple\.com$/
+];
+const ALLOW_LOCAL_PUSH = process.env.TELEFORGE_ALLOW_LOCAL_PUSH === "1";
+
+function allowedPushEndpoint(value) {
+  let url;
+  try { url = new URL(value); } catch (error) { return false; }
+  if (url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  if (ALLOW_LOCAL_PUSH && url.protocol === "http:" && (host === "127.0.0.1" || host === "localhost")) return true;
+  if (url.protocol !== "https:") return false;
+  return PUSH_ENDPOINT_HOSTS.some((pattern) => pattern.test(host));
+}
+
+function ensureVapidKeysForStore() {
+  const keys = webPush.ensureVapidKeys(db.vapid);
+  if (!db.vapid || db.vapid.publicKey !== keys.publicKey) {
+    db.vapid = keys;
+    saveDB();
+  }
+  return keys;
+}
+
+function pushPrefForKind(kind) {
+  if (kind === "question") return "questions";
+  if (kind === "review" || kind === "submission") return "decisions";
+  return "updates";
+}
+
+async function deliverPushForNotification(userId, item) {
+  if (!userId || !item) return;
+  if (!notifyPrefAllows(userId, pushPrefForKind(item.kind))) return;
+  const rows = (Array.isArray(db.pushSubscriptions) ? db.pushSubscriptions : []).filter((row) => row && row.userId === userId);
+  if (!rows.length) return;
+  let keys = null;
+  try { keys = ensureVapidKeysForStore(); } catch (error) { console.warn("Push keys are not ready:", error.message); return; }
+  const payload = { title: item.title || "TeleForge", body: item.body || "", url: item.href || "/", tag: item.id || "" };
+  let removed = false;
+  for (const row of rows) {
+    if (!row || !allowedPushEndpoint(row.endpoint)) {
+      db.pushSubscriptions = (Array.isArray(db.pushSubscriptions) ? db.pushSubscriptions : []).filter((sub) => sub !== row);
+      removed = true;
+      continue;
+    }
+    try {
+      const result = await backgroundQueue.run("push", { row, message: payload, options: { vapid: keys, subject: `mailto:${CONTACT_EMAIL}` } });
+      if (result.status === 404 || result.status === 410) {
+        db.pushSubscriptions = db.pushSubscriptions.filter((sub) => sub !== row);
+        removed = true;
+      }
+    } catch (error) {
+      console.warn("Push delivery failed:", error.message);
+    }
+  }
+  if (removed) saveDB();
+}
+
+/* ----- Listing edits: text and links go through the review queue ----- */
+function publicListingEdit(edit) {
+  if (!edit) return null;
+  const proposed = edit.proposed || {};
+  return {
+    ref: edit.ref || "",
+    listingId: edit.listingId || "",
+    status: edit.status || "pending",
+    reviewNote: edit.reviewNote || "",
+    proposed: {
+      name: proposed.name || "",
+      category: proposed.category || "",
+      pitch: proposed.pitch || "",
+      link: proposed.link || "",
+      email: proposed.email || "",
+      privacy: proposed.privacy || "",
+      worksIn: Array.isArray(proposed.worksIn) ? proposed.worksIn : [],
+      notes: proposed.notes || ""
+    },
+    scan: scanSummary(edit.scan),
+    engine: publicEngineReport(edit.engine),
+    createdAt: edit.createdAt || "",
+    updatedAt: edit.updatedAt || null,
+    reviewedAt: edit.reviewedAt || null
+  };
+}
+
+function listingEditsFor(userId) {
+  return (Array.isArray(db.listingEdits) ? db.listingEdits : [])
+    .filter((edit) => edit && edit.userId === userId)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, 20)
+    .map(publicListingEdit);
+}
+
+function editQueueItem(edit) {
+  if (!edit) return null;
+  const submission = db.submissions.find((sub) => sub.ref === edit.submissionRef) || {};
+  const live = db.published.find((pub) => pub.id === edit.listingId) || null;
+  const proposed = edit.proposed || {};
+  return {
+    kind: "edit",
+    ref: edit.ref,
+    listingId: edit.listingId || "",
+    name: proposed.name || (live && live.name) || "Listing",
+    category: proposed.category || "",
+    pitch: proposed.pitch || "",
+    link: proposed.link || "",
+    email: proposed.email || "",
+    privacy: proposed.privacy || "",
+    worksIn: Array.isArray(proposed.worksIn) ? proposed.worksIn : [],
+    notes: proposed.notes || "",
+    status: edit.status || "pending",
+    reviewNote: edit.reviewNote || "",
+    createdAt: edit.createdAt,
+    updatedAt: edit.updatedAt || null,
+    reviewedAt: edit.reviewedAt || null,
+    scan: edit.scan || null,
+    engine: publicEngineReport(edit.engine),
+    previous: edit.previous || {},
+    proposed,
+    publishedId: edit.listingId || null,
+    builderName: edit.builderName || submission.builderName || "",
+    builderEmail: edit.builderEmail || submission.builderEmail || ""
+  };
+}
+
+/* ----- Builder API tokens ----- */
+const BUILDER_TOKEN_SCOPES = ["releases:write", "questions:read", "questions:write"];
+const BUILDER_TOKEN_SCOPE_LABELS = {
+  "releases:write": "Post release notes",
+  "questions:read": "Read listing questions",
+  "questions:write": "Answer listing questions"
+};
+const BUILDER_TOKEN_DEFAULT_DAYS = 90;
+const BUILDER_TOKEN_MAX_ACTIVE = 5;
+
+function tokenIsExpired(row) {
+  return Boolean(row && row.expiresAt) && Date.parse(row.expiresAt) <= Date.now();
+}
+
+function tokenScopes(row) {
+  const scopes = Array.isArray(row && row.scopes) && row.scopes.length ? row.scopes : BUILDER_TOKEN_SCOPES;
+  return BUILDER_TOKEN_SCOPES.filter((scope) => scopes.includes(scope));
+}
+
+function cleanTokenScopes(input) {
+  if (input === undefined) return [...BUILDER_TOKEN_SCOPES];
+  if (!Array.isArray(input)) throw fail(400, "Choose at least one token scope.");
+  const picked = BUILDER_TOKEN_SCOPES.filter((scope) => input.includes(scope));
+  if (!picked.length) throw fail(400, "Choose at least one token scope.");
+  return picked;
+}
+
+function publicBuilderToken(row) {
+  return {
+    id: row.id,
+    prefix: row.prefix || "",
+    label: row.label || "API token",
+    scopes: tokenScopes(row),
+    createdAt: row.createdAt || "",
+    expiresAt: row.expiresAt || null,
+    expired: tokenIsExpired(row),
+    lastUsedAt: row.lastUsedAt || null,
+    lastIp: row.lastIp || ""
+  };
+}
+
+function builderTokenStatus(userId) {
+  const rows = (Array.isArray(db.builderTokens) ? db.builderTokens : []).filter((item) => item && item.userId === userId);
+  const tokens = rows.map(publicBuilderToken).sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  const active = tokens.filter((row) => !row.expired);
+  const latest = active[0] || tokens[0] || null;
+  return {
+    hasToken: active.length > 0,
+    prefix: latest ? latest.prefix : "",
+    createdAt: latest ? latest.createdAt : "",
+    lastUsedAt: latest ? latest.lastUsedAt : null,
+    tokens,
+    scopes: BUILDER_TOKEN_SCOPES.map((id) => ({ id, label: BUILDER_TOKEN_SCOPE_LABELS[id] }))
+  };
+}
+
+function newBuilderToken() {
+  return `tf_${crypto.randomBytes(24).toString("hex")}`;
+}
+
+function requireBuilderToken(req, requiredScope = "") {
+  const raw = String(req.headers.authorization || "").trim();
+  const match = /^Bearer\s+(tf_[a-f0-9]{32,64})$/i.exec(raw);
+  if (!match) throw fail(401, "Add your builder API token as a Bearer token.");
+  const tokenHash = sha256(match[1].toLowerCase());
+  const row = (Array.isArray(db.builderTokens) ? db.builderTokens : []).find((item) => item && item.tokenHash === tokenHash);
+  if (!row) throw fail(401, "That builder API token is not valid.");
+  if (tokenIsExpired(row)) throw fail(401, "This builder API token has expired. Make a new one.");
+  const user = db.users.find((item) => item.id === row.userId && !item.suspended);
+  if (!user) throw fail(401, "That builder API token is not valid.");
+  if (requiredScope && !tokenScopes(row).includes(requiredScope)) {
+    throw fail(403, `This token cannot do that. It needs the ${requiredScope} scope.`);
+  }
+  row.lastUsedAt = nowISO();
+  row.lastIp = clientIP(req);
+  saveDB();
+  return { user, row };
+}
+
+/* ----- Shared release and answer actions (session routes and bearer routes) ----- */
+async function postListingRelease(req, user, extId, body) {
+  const pub = db.published.find((item) => item.id === extId);
+  if (!pub) throw fail(404, "That listing is not live.");
+  if (pubOwnerId(pub) !== user.id) throw fail(403, "Only the builder of this listing can post release notes.");
+  const version = cleanText(body.version, 20).replace(/^v/i, "");
+  const title = cleanText(body.title, 60);
+  const notes = cleanText(body.notes, 600);
+  if (!/^\d+(\.\d+){1,3}$/.test(version)) throw fail(400, "Enter a version like 1.1.0.", { version: "Enter a version like 1.1.0." });
+  if (title.length < 2) throw fail(400, "Add a short release title.", { title: "Add a short release title." });
+  if (notes.length < 5) throw fail(400, "Add release notes of at least 5 characters.", { notes: "Add release notes of at least 5 characters." });
+  if (!Array.isArray(pub.releases)) pub.releases = [];
+  const release = { id: newId("rel"), version, title, notes, by: user.name || "Builder", publishedAt: nowISO() };
+  pub.releases = [release, ...pub.releases.filter((item) => item && item.version !== version)].slice(0, 20);
+  saveDB();
+  const notified = await notifySavers(req, extId, {
+    title: `${pub.name} ${version} is out`,
+    body: `${title}. ${notes}`.slice(0, 300),
+    emailSubject: `${pub.name} ${version}: ${title}`,
+    emailText: `A listing you saved, ${pub.name}, has a new release (${version}).\n\n${title}\n${notes}`,
+    followersOf: pubOwnerId(pub)
+  });
+  return { releases: publicReleases(pub), notified };
+}
+
+async function answerListingQuestion(req, user, id, rawText) {
+  const row = (Array.isArray(db.questions) ? db.questions : []).find((item) => item && item.id === id);
+  if (!row) throw fail(404, "Question not found.");
+  const pub = db.published.find((item) => item.id === row.extId);
+  const ownerId = pub ? pubOwnerId(pub) : "";
+  if (user.role !== "admin" && (!ownerId || ownerId !== user.id)) throw fail(403, "Only the builder of this listing can answer its questions.");
+  const text = cleanText(rawText, 500);
+  if (text.length < 2) throw fail(400, "Write a short answer first.", { text: "Write a short answer first." });
+  if (row.hidden || row.removed) throw fail(403, "This question was hidden by a moderator. Wait for a reviewer to restore it before you answer it.");
+  if (row.answer && (row.answer.hidden || row.answer.removed)) throw fail(403, "This answer was hidden by a moderator. Wait for a reviewer to restore it before you change it.");
+  row.answer = { text, by: user.name || "Builder", at: nowISO() };
+  const listingName = extensionName(row.extId) || "a listing";
+  if (row.userId) {
+    notifyUser(row.userId, {
+      kind: "question",
+      title: `Your question about ${listingName} got an answer`,
+      body: `${row.answer.by}: ${text}`.slice(0, 300),
+      href: `#/extension/${row.extId}`
+    });
+  }
+  saveDB();
+  const asker = row.userId ? db.users.find((item) => item.id === row.userId) : null;
+  if (asker && asker.email && notifyPrefAllows(asker.id, "questions") && mailConfigured()) {
+    const base = siteBaseURL(req) || "";
+    const link = base ? `${base}/extension/${row.extId}` : "";
+    queueMail(mailMessageFor(asker, `Your question about ${listingName} got an answer`, `${row.answer.by} answered your question on TeleForge:\n\n${text}${link ? `\n\nOpen in TeleForge: ${link}` : ""}\n`), "Answer email");
+  }
+  return publicQuestion(row);
+}
+
+/* ----- Community moderation ----- */
+function moderationAuthorId(targetType, row) {
+  if (targetType === "answer") {
+    const pub = db.published.find((item) => item.id === row.extId);
+    return pub ? pubOwnerId(pub) : "";
+  }
+  return row.userId || "";
+}
+
+function setContentModeration(target, action, adminEmail, note) {
+  if (action === "restore") {
+    delete target.hidden;
+    delete target.removed;
+    delete target.moderation;
+    return;
+  }
+  target.hidden = action === "hide";
+  target.removed = action === "remove";
+  target.moderation = { action, note: note || "", by: adminEmail || "", at: nowISO() };
+}
+
+function communityAdminView() {
+  const reports = (Array.isArray(db.contentReports) ? db.contentReports : [])
+    .filter(Boolean)
+    .slice()
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, 100)
+    .map((row) => ({
+      id: row.id || "",
+      targetType: row.targetType || "",
+      targetId: row.targetId || "",
+      extId: row.extId || "",
+      listingName: extensionName(row.extId) || row.extId || "Listing",
+      note: row.note || "",
+      reporterName: row.reporterName || "Visitor",
+      createdAt: row.createdAt || "",
+      status: row.status === "resolved" || row.status === "dismissed" ? row.status : "open",
+      resolvedBy: row.resolvedBy || "",
+      resolvedAt: row.resolvedAt || ""
+    }));
+  const reviewerName = (row) => {
+    const user = db.users.find((item) => item.id === row.userId);
+    return (user && user.name) || row.author || "Telegram user";
+  };
+  const reviews = (Array.isArray(db.reviews) ? db.reviews : [])
+    .filter(Boolean)
+    .slice()
+    .sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)))
+    .slice(0, 150)
+    .map((row) => ({
+      id: row.id || "",
+      extId: row.extId || "",
+      listingName: extensionName(row.extId) || row.extId || "Listing",
+      author: reviewerName(row),
+      authorId: row.userId || "",
+      rating: Math.max(1, Math.min(5, Number(row.rating) || 5)),
+      text: row.text || "",
+      createdAt: row.createdAt || "",
+      status: moderationState(row),
+      moderation: row.moderation || null
+    }));
+  const questions = (Array.isArray(db.questions) ? db.questions : [])
+    .filter(Boolean)
+    .slice()
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, 150)
+    .map((row) => {
+      const answer = row.answer && typeof row.answer === "object" ? row.answer : null;
+      return {
+        id: row.id || "",
+        extId: row.extId || "",
+        listingName: extensionName(row.extId) || row.extId || "Listing",
+        name: row.name || "A visitor",
+        text: row.text || "",
+        createdAt: row.createdAt || "",
+        status: moderationState(row),
+        moderation: row.moderation || null,
+        answer: answer ? {
+          text: answer.text || "",
+          by: answer.by || "",
+          at: answer.at || "",
+          status: moderationState(answer),
+          moderation: answer.moderation || null
+        } : null
+      };
+    });
+  const feedback = (Array.isArray(db.listingFeedback) ? db.listingFeedback : [])
+    .filter(Boolean)
+    .slice()
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, 150)
+    .map((row) => ({
+      id: row.id || "",
+      extId: row.extId || "",
+      listingName: extensionName(row.extId) || row.extId || "Listing",
+      kind: row.kind === "broken" ? "broken" : "works",
+      note: row.note || "",
+      userName: row.userName || "Visitor",
+      createdAt: row.createdAt || "",
+      status: moderationState(row),
+      moderation: row.moderation || null
+    }));
+  const openReports = reports.filter((row) => row.status === "open").length;
+  const statuses = reviews.map((row) => row.status)
+    .concat(questions.flatMap((row) => (row.answer ? [row.status, row.answer.status] : [row.status])))
+    .concat(feedback.map((row) => row.status));
+  return {
+    generatedAt: nowISO(),
+    counts: {
+      openReports,
+      totalReports: reports.length,
+      reviews: reviews.length,
+      questions: questions.length,
+      feedback: feedback.length,
+      hidden: statuses.filter((value) => value === "hidden").length,
+      removed: statuses.filter((value) => value === "removed").length
+    },
+    reports,
+    reviews,
+    questions,
+    feedback
+  };
+}
+
+/* ----- Share previews on real paths ----- */
+function socialPreviewRoute(pathname) {
+  const extensionMatch = /^\/extension\/([A-Za-z0-9][A-Za-z0-9_-]{0,79})\/?$/.exec(pathname);
+  if (extensionMatch) return { kind: "extension", key: extensionMatch[1] };
+  const builderMatch = /^\/builder\/([A-Za-z0-9_-]{1,80})\/?$/.exec(pathname);
+  if (builderMatch) return { kind: "builder", key: builderMatch[1] };
+  const collectionMatch = /^\/collection\/([a-zA-Z0-9_-]{1,40})\/?$/.exec(pathname);
+  if (collectionMatch) return { kind: "collection", key: collectionMatch[1] };
+  return null;
+}
+
+function socialPreviewData(preview, req) {
+  const base = String(PUBLIC_URL || SITE_ADDRESS || siteBaseURL(req) || "").replace(/\/+$/, "");
+  const defaultImage = `${base}/preview-hero.png?v=6`;
+  if (preview.kind === "extension") {
+    const pub = db.published.find((item) => item.id === preview.key);
+    if (!pub && !BUILTIN_NAMES.has(preview.key)) return null;
+    const name = pub ? pub.name : BUILTIN_NAMES.get(preview.key);
+    const file = pub ? mediaFilenames(pub.media)[0] : "";
+    return {
+      path: `/extension/${encodeURIComponent(preview.key)}`,
+      hash: `#/extension/${encodeURIComponent(preview.key)}`,
+      title: `${name} — TeleForge`,
+      description: pub ? (pub.pitch || `View ${name} on TeleForge.`) : `Read ${name} on TeleForge: permissions, Telegram client support, reviews, and setup.`,
+      image: file ? `${base}/api/media/${encodeURIComponent(file)}` : defaultImage
+    };
+  }
+  if (preview.kind === "builder") {
+    const user = db.users.find((item) => item.id === preview.key && !item.suspended);
+    const listings = user ? builderListingsFor(user.id) : [];
+    if (!user || !listings.length) return null;
+    const profile = builderProfileFor(user.id);
+    return {
+      path: `/builder/${encodeURIComponent(preview.key)}`,
+      hash: `#/builder/${encodeURIComponent(preview.key)}`,
+      title: `${user.name || "Builder"} — TeleForge builder`,
+      description: profile.bio || `${user.name || "This builder"} has ${listings.length} live listing${listings.length === 1 ? "" : "s"} on TeleForge.`,
+      image: defaultImage
+    };
+  }
+  const collection = (Array.isArray(db.collections) ? db.collections : []).find((item) => item && item.shareId === preview.key);
+  if (!collection) return null;
+  const owner = db.users.find((item) => item.id === collection.userId);
+  const count = Array.isArray(collection.extIds) ? collection.extIds.length : 0;
+  return {
+    path: `/collection/${encodeURIComponent(preview.key)}`,
+    hash: `#/collection/${encodeURIComponent(preview.key)}`,
+    title: `${collection.name || "Collection"} — TeleForge`,
+    description: `${count} extension${count === 1 ? "" : "s"} picked by ${(owner && owner.name) || "a TeleForge user"}.`,
+    image: defaultImage
+  };
+}
+
+function replaceSocialMeta(html, attr, key, value) {
+  const re = new RegExp(`<meta ${attr}="${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" content="[^"]*">`);
+  const tag = `<meta ${attr}="${key}" content="${  escapeHTML(value)}">`;
+  return re.test(html) ? html.replace(re, tag) : html.replace("</head>", `  ${tag}\n</head>`);
+}
+
+function serveSocialPreview(req, res, preview) {
+  let meta = null;
+  try { meta = socialPreviewData(preview, req); } catch (error) { meta = null; }
+  if (!meta) {
+    res.writeHead(404, baseHeaders({ "Content-Type": "text/plain; charset=utf-8" }));
+    res.end(req.method === "HEAD" ? undefined : "Not found");
+    return;
+  }
+  let html;
+  try {
+    html = fs.readFileSync(path.join(FILES_DIR, "index.html"), "utf8");
+  } catch (error) {
+    res.writeHead(500, baseHeaders({ "Content-Type": "text/plain; charset=utf-8" }));
+    res.end(req.method === "HEAD" ? undefined : "Something went wrong.");
+    return;
+  }
+  if (SITE_ADDRESS !== SITE_ADDRESS_SAMPLE) html = html.split(SITE_ADDRESS_SAMPLE).join(SITE_ADDRESS);
+  if (CONTACT_EMAIL !== CONTACT_EMAIL_SAMPLE) html = html.split(CONTACT_EMAIL_SAMPLE).join(CONTACT_EMAIL);
+  /* Real paths sit one folder deep. A root base keeps script, style, and API links working on them. */
+  html = html.replace("<head>", '<head>\n  <base href="/">');
+  const base = String(PUBLIC_URL || SITE_ADDRESS || siteBaseURL(req) || "").replace(/\/+$/, "");
+  const fullURL = `${base}${meta.path}`;
+  html = html.replace(/<title>[^<]*<\/title>/, `<title>${  escapeHTML(meta.title)}</title>`);
+  html = replaceSocialMeta(html, "name", "description", meta.description);
+  html = replaceSocialMeta(html, "property", "og:url", fullURL);
+  html = replaceSocialMeta(html, "property", "og:title", meta.title);
+  html = replaceSocialMeta(html, "property", "og:description", meta.description);
+  html = replaceSocialMeta(html, "property", "og:image", meta.image);
+  html = replaceSocialMeta(html, "name", "twitter:title", meta.title);
+  html = replaceSocialMeta(html, "name", "twitter:description", meta.description);
+  html = replaceSocialMeta(html, "name", "twitter:image", meta.image);
+  html = html.replace(/<link rel="canonical" href="[^"]*">/, `<link rel="canonical" href="${  escapeHTML(fullURL)}">\n  <meta http-equiv="refresh" content="0; url=/${meta.hash}">`);
+  const buffer = Buffer.from(html, "utf8");
+  res.writeHead(200, baseHeaders({
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-cache",
+    "Content-Length": buffer.length
+  }));
+  res.end(req.method === "HEAD" ? undefined : buffer);
 }
 
 /* ---------- Telegram compatibility watch ---------- */
@@ -1587,7 +3161,7 @@ function dropCompatFor(extId) {
 
 /* Earlier reviewer checks for one live listing, newest first. The newest check stays in compat.checks; each saved check is also kept here. */
 const COMPAT_HISTORY_MAX = 8;
-function compatHistory(compat, extId) {
+function compatHistory(compat, extId, revealReviewer = false) {
   const list = compat.history && Array.isArray(compat.history[extId]) ? compat.history[extId] : [];
   return list
     .filter((item) => item && item.checkedAt)
@@ -1596,7 +3170,7 @@ function compatHistory(compat, extId) {
       const stored = item.clients && typeof item.clients === "object" ? item.clients : {};
       return {
         checkedAt: item.checkedAt,
-        checkedBy: item.checkedBy || "",
+        checkedBy: item.checkedBy ? (revealReviewer ? item.checkedBy : "TeleForge reviewer") : "",
         note: item.note || "",
         clients: COMPAT_CLIENTS.map((name) => ({ name, status: COMPAT_STATUSES.includes(stored[name]) ? stored[name] : "unknown" }))
       };
@@ -1604,7 +3178,7 @@ function compatHistory(compat, extId) {
 }
 
 /* Work out whether a live listing is current for Telegram clients. A check goes out of date when a Telegram client changes after it, or when it is older than COMPAT_STALE_DAYS. */
-function compatState(extId) {
+function compatState(extId, { revealReviewer = false } = {}) {
   const compat = ensureCompat();
   const check = compat.checks[extId];
   const requestedAt = compat.requests[extId] || null;
@@ -1619,7 +3193,7 @@ function compatState(extId) {
       note: "",
       recheckRequestedAt: requestedAt,
       clients: COMPAT_CLIENTS.map((name) => ({ name, status: "unknown", changedAfterCheck: Boolean(compat.clients[name].changedAt) })),
-      history: compatHistory(compat, extId)
+      history: compatHistory(compat, extId, revealReviewer)
     };
   }
   const checkedMs = Date.parse(check.checkedAt) || 0;
@@ -1651,12 +3225,12 @@ function compatState(extId) {
     state = "limited";
     label = `Works with limits in ${limited.map((item) => item.name).join(", ")}`;
   }
-  return { state, label, checkedAt: check.checkedAt, checkedBy: check.checkedBy || "", ageDays, staleDays: COMPAT_STALE_DAYS, note: check.note || "", recheckRequestedAt: requestedAt, clients, history: compatHistory(compat, extId) };
+  return { state, label, checkedAt: check.checkedAt, checkedBy: check.checkedBy ? (revealReviewer ? check.checkedBy : "TeleForge reviewer") : "", ageDays, staleDays: COMPAT_STALE_DAYS, note: check.note || "", recheckRequestedAt: requestedAt, clients, history: compatHistory(compat, extId, revealReviewer) };
 }
 
-function compatOverview() {
+function compatOverview(revealReviewer = false) {
   const compat = ensureCompat();
-  const listings = db.published.map((pub) => ({ id: pub.id, ref: pub.ref || "", name: pub.name || "Untitled listing", ...compatState(pub.id) }));
+  const listings = db.published.map((pub) => ({ id: pub.id, ref: pub.ref || "", name: pub.name || "Untitled listing", ...compatState(pub.id, { revealReviewer }) }));
   const summary = { total: listings.length, ok: 0, limited: 0, outdated: 0, broken: 0, unchecked: 0 };
   listings.forEach((item) => { summary[item.state] = (summary[item.state] || 0) + 1; });
   return {
@@ -1666,6 +3240,524 @@ function compatOverview() {
     summary,
     generatedAt: nowISO()
   };
+}
+
+/* ---------- Install hub: one-tap links, guided bot setup, bundles, updates, and rollback ---------- */
+const INSTALL_SESSION_TTL_MS = 30 * 60 * 1000;
+const INSTALL_CODE_RE = /^[a-f0-9]{12}$/;
+const INSTALL_CONTEXTS = ["private", "group", "channel"];
+const INSTALL_BUNDLE_TYPES = ["bot", "miniapp", "commands", "settings"];
+const INSTALL_DELIVERY_TYPES = ["chat", "webhook", "polling"];
+
+function ensureInstallData() {
+  if (!Array.isArray(db.installs)) db.installs = [];
+  if (!Array.isArray(db.installSessions)) db.installSessions = [];
+  if (!Array.isArray(db.installConfigs)) db.installConfigs = [];
+  if (!Array.isArray(db.installUpdates)) db.installUpdates = [];
+}
+
+function cleanInstallPermissions(input, fallback) {
+  if (input === undefined) return fallback.map((item) => ({ ...item }));
+  if (!Array.isArray(input)) throw fail(400, "The permission list is not valid.");
+  if (input.length > 12) throw fail(400, "Keep the permission list to 12 items or fewer.");
+  const seen = new Set();
+  const out = [];
+  for (const raw of input) {
+    if (!isPlainObject(raw)) throw fail(400, "Each permission must be an object.");
+    const id = cleanText(raw.id, 24).toLowerCase();
+    if (!/^[a-z][a-z0-9-]{1,23}$/.test(id) || seen.has(id)) throw fail(400, "Permission ids must be unique lowercase names.");
+    const label = cleanText(raw.label, 80);
+    if (label.length < 2) throw fail(400, "Add a label for each permission.");
+    out.push({ id, label, why: cleanText(raw.why, 160), required: Boolean(raw.required) });
+    seen.add(id);
+  }
+  return out;
+}
+
+function cleanInstallCommands(input, fallback) {
+  if (input === undefined) return fallback.map((item) => ({ ...item }));
+  if (!Array.isArray(input)) throw fail(400, "The command list is not valid.");
+  if (input.length > 20) throw fail(400, "Keep the command list to 20 items or fewer.");
+  const seen = new Set();
+  const out = [];
+  for (const raw of input) {
+    if (!isPlainObject(raw)) throw fail(400, "Each command must be an object.");
+    const command = cleanText(raw.command, 32).replace(/^\//, "").toLowerCase();
+    if (!/^[a-z0-9_]{1,32}$/.test(command) || seen.has(command)) throw fail(400, "Command names must be unique lowercase words.");
+    const description = cleanText(raw.description, 100);
+    if (description.length < 2) throw fail(400, "Add a short description for each command.");
+    out.push({ command, description });
+    seen.add(command);
+  }
+  return out;
+}
+
+function cleanInstallBundle(input, fallback) {
+  if (input === undefined) return fallback.map((item) => ({ ...item }));
+  if (!Array.isArray(input)) throw fail(400, "The install bundle is not valid.");
+  if (input.length > 12) throw fail(400, "Keep the install bundle to 12 items or fewer.");
+  const out = [];
+  input.forEach((raw, index) => {
+    if (!isPlainObject(raw)) throw fail(400, "Each bundle item must be an object.");
+    const type = cleanText(raw.type, 20).toLowerCase();
+    if (!INSTALL_BUNDLE_TYPES.includes(type)) throw fail(400, "Choose a valid bundle item type.");
+    const label = cleanText(raw.label, 60);
+    if (label.length < 2) throw fail(400, "Add a label for each bundle item.");
+    out.push({ id: cleanText(raw.id, 40) || `${type}-${index + 1}`, type, label, detail: cleanText(raw.detail, 160) });
+  });
+  return out;
+}
+
+function cleanInstallDemo(input, fallback) {
+  if (input === undefined) return { title: fallback.title, messages: fallback.messages.map((item) => ({ ...item })) };
+  if (!isPlainObject(input)) throw fail(400, "The demo script is not valid.");
+  const messagesInput = Array.isArray(input.messages) ? input.messages : [];
+  if (messagesInput.length < 1 || messagesInput.length > 12) throw fail(400, "Add 1 to 12 demo messages.");
+  const messages = messagesInput.map((raw) => {
+    if (!isPlainObject(raw)) throw fail(400, "Each demo message must be an object.");
+    const from = raw.from === "bot" ? "bot" : raw.from === "user" ? "user" : "";
+    const text = cleanText(raw.text, 400);
+    if (!from || text.length < 1) throw fail(400, "Each demo message needs a sender and text.");
+    return { from, text };
+  });
+  return { title: cleanText(input.title, 80) || fallback.title, messages };
+}
+
+function cleanInstallSetup(input, fallback) {
+  if (input === undefined) return { ...fallback };
+  if (!isPlainObject(input)) throw fail(400, "The install setup is not valid.");
+  const delivery = cleanText(input.delivery, 20).toLowerCase();
+  return {
+    menuLabel: cleanText(input.menuLabel, 32) || fallback.menuLabel,
+    commandsEnabled: input.commandsEnabled === undefined ? fallback.commandsEnabled : Boolean(input.commandsEnabled),
+    delivery: INSTALL_DELIVERY_TYPES.includes(delivery) ? delivery : fallback.delivery
+  };
+}
+
+function defaultInstallConfig(extId) {
+  const pub = db.published.find((item) => item.id === extId) || null;
+  const name = extensionName(extId) || "This tool";
+  const worksIn = pub && Array.isArray(pub.worksIn) && pub.worksIn.length ? pub.worksIn : ["Chats"];
+  const permissions = [
+    { id: "profile", label: "See your Telegram name and username", why: "Shows your name in the tool and keeps your settings with your account.", required: true },
+    { id: "messages", label: "Read and reply to messages you send", why: "The tool needs your messages to answer you.", required: true },
+    { id: "storage", label: "Remember your settings", why: "Saves your choices so you do not set them again.", required: false }
+  ];
+  if (worksIn.includes("Groups") || worksIn.includes("Channels")) {
+    permissions.push({ id: "groups", label: "Work in groups and channels", why: "Lets the tool work in the group or channel where you add it.", required: false });
+  }
+  const commands = [
+    { command: "start", description: `Open ${name}`.slice(0, 100) },
+    { command: "help", description: "See what this tool can do".slice(0, 100) }
+  ];
+  const bundle = [
+    { id: "bot", type: "bot", label: "Bot access", detail: `Open ${name} in a Telegram chat`.slice(0, 160) },
+    { id: "miniapp", type: "miniapp", label: "Mini App", detail: "Open the visual app from the bot menu".slice(0, 160) },
+    { id: "commands", type: "commands", label: "Commands menu", detail: "Adds /start and /help to the chat menu".slice(0, 160) },
+    { id: "settings", type: "settings", label: "Safe default settings", detail: "Starts with private settings and no extra access".slice(0, 160) }
+  ];
+  const demo = {
+    title: `${name} demo`,
+    messages: [
+      { from: "user", text: `What can ${name} do?` },
+      { from: "bot", text: pub && pub.pitch ? pub.pitch : `${name} helps you do more in Telegram.` },
+      { from: "user", text: "Show me a quick example." },
+      { from: "bot", text: "This is a sample demo with fake data. No real account or chat is touched." },
+      { from: "user", text: "Can I remove it later?" },
+      { from: "bot", text: "Yes. Open the install center in TeleForge to remove it and delete its saved data." }
+    ]
+  };
+  const releases = pub ? publicReleases(pub) : [];
+  return {
+    version: releases.length ? releases[0].version : "1.0.0",
+    permissions,
+    commands,
+    bundle,
+    setup: { menuLabel: name.slice(0, 32), commandsEnabled: true, delivery: "chat" },
+    demo
+  };
+}
+
+function cleanInstallConfig(input, extId, base) {
+  const fallback = base || defaultInstallConfig(extId);
+  const source = isPlainObject(input) ? input : {};
+  const rawVersion = cleanText(source.version, 20).replace(/^v/i, "");
+  const version = /^\d+(\.\d+){1,3}$/.test(rawVersion) ? rawVersion : fallback.version;
+  return {
+    version,
+    permissions: cleanInstallPermissions(source.permissions, fallback.permissions),
+    commands: cleanInstallCommands(source.commands, fallback.commands),
+    bundle: cleanInstallBundle(source.bundle, fallback.bundle),
+    setup: cleanInstallSetup(source.setup, fallback.setup),
+    demo: cleanInstallDemo(source.demo, fallback.demo)
+  };
+}
+
+function installConfigFor(extId) {
+  ensureInstallData();
+  const fallback = defaultInstallConfig(extId);
+  const saved = db.installConfigs.find((row) => row && row.extId === extId);
+  if (!saved) return fallback;
+  return cleanInstallConfig(saved, extId, fallback);
+}
+
+function saveInstallConfig(extId, config, user) {
+  ensureInstallData();
+  const row = { extId, ...config, updatedAt: nowISO(), updatedBy: (user && user.id) || "" };
+  db.installConfigs = [row, ...db.installConfigs.filter((item) => item && item.extId !== extId)];
+  return row;
+}
+
+function publicInstallConfig(extId) {
+  const config = installConfigFor(extId);
+  return {
+    extId,
+    name: extensionName(extId) || "This tool",
+    version: config.version,
+    permissions: config.permissions,
+    commands: config.commands,
+    bundle: config.bundle,
+    setup: config.setup,
+    demo: config.demo
+  };
+}
+
+function publicInstallDemo(extId) {
+  const config = installConfigFor(extId);
+  return {
+    extId,
+    name: extensionName(extId) || "This tool",
+    title: config.demo.title,
+    messages: config.demo.messages,
+    note: "This demo uses sample data. It does not use your account or send messages."
+  };
+}
+
+function installCompatibility(extId, input, context = "private") {
+  const body = isPlainObject(input) ? input : {};
+  const chatType = INSTALL_CONTEXTS.includes(context) ? context : "private";
+  const contextLabel = { private: "Chats", group: "Groups", channel: "Channels" }[chatType] || "Chats";
+  const pub = db.published.find((item) => item.id === extId) || null;
+  const worksIn = pub && Array.isArray(pub.worksIn) && pub.worksIn.length ? pub.worksIn : ["Chats"];
+  const name = extensionName(extId) || "This tool";
+  const client = cleanText(body.client, 40);
+  const version = cleanText(body.version, 20);
+  const platform = cleanText(body.platform, 20);
+  const warnings = [];
+  let supported = true;
+  if (!worksIn.includes(contextLabel)) {
+    supported = false;
+    warnings.push(`${name} says it works in ${worksIn.join(", ")}, not ${contextLabel}.`);
+  }
+  const state = compatState(extId);
+  if (state.state === "broken") {
+    supported = false;
+    warnings.push(`${state.label}.`);
+  } else if (state.state === "limited" || state.state === "outdated") {
+    warnings.push(`${state.label}.`);
+  } else if (state.state === "unchecked" && pub) {
+    warnings.push("TeleForge has not checked this listing with a Telegram client yet.");
+  }
+  const detected = Boolean(client || version || platform);
+  if (!detected) warnings.push("Telegram client not detected. This check uses the listing details only.");
+  const label = !supported
+    ? "Not compatible with this chat type"
+    : warnings.length ? "Works with notes" : "Compatible with your Telegram client";
+  return {
+    supported,
+    context: chatType,
+    worksIn,
+    label,
+    warnings,
+    detected: { found: detected, client, version, platform },
+    telegramCheck: { state: state.state, label: state.label, checkedAt: state.checkedAt }
+  };
+}
+
+function publicInstallUpdate(row) {
+  const builder = db.users.find((item) => item.id === row.publishedBy) || null;
+  const verified = Boolean(builder && builder.emailVerifiedAt && !builder.suspended);
+  return {
+    id: row.id,
+    extId: row.extId,
+    version: row.version,
+    title: row.title,
+    notes: row.notes || "",
+    changes: Array.isArray(row.changes) ? row.changes : [],
+    permissions: Array.isArray(row.permissions) ? row.permissions : [],
+    commands: Array.isArray(row.commands) ? row.commands : [],
+    bundle: Array.isArray(row.bundle) ? row.bundle : [],
+    setup: isPlainObject(row.setup) ? row.setup : {},
+    demo: isPlainObject(row.demo) ? row.demo : { title: "", messages: [] },
+    publishedAt: row.publishedAt || "",
+    verified,
+    builder: {
+      id: (builder && builder.id) || row.publishedBy || "",
+      name: (builder && builder.name) || row.publishedByName || "Builder",
+      verified
+    }
+  };
+}
+
+function compareInstallVersions(left, right) {
+  const a = String(left || "0").split(".").map((part) => Number(part) || 0);
+  const b = String(right || "0").split(".").map((part) => Number(part) || 0);
+  for (let index = 0; index < 4; index += 1) {
+    const diff = (a[index] || 0) - (b[index] || 0);
+    if (diff) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+function latestInstallUpdate(extId) {
+  ensureInstallData();
+  return db.installUpdates.filter((row) => row && row.extId === extId).sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)))[0] || null;
+}
+
+function pendingInstallUpdate(install) {
+  ensureInstallData();
+  return db.installUpdates
+    .filter((row) => row && row.extId === install.extId && row.version !== install.version)
+    .sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)))[0] || null;
+}
+
+function publicInstall(row) {
+  const pending = pendingInstallUpdate(row);
+  return {
+    id: row.id,
+    extId: row.extId,
+    name: extensionName(row.extId) || row.extName || "This tool",
+    context: row.context || "private",
+    chatTitle: row.chatTitle || "",
+    tgId: row.tgId || "",
+    version: row.version || "1.0.0",
+    status: row.status || "active",
+    permissions: Array.isArray(row.permissions) ? row.permissions : [],
+    commands: Array.isArray(row.commands) ? row.commands : [],
+    bundle: Array.isArray(row.bundle) ? row.bundle : [],
+    setup: isPlainObject(row.setup) ? row.setup : {},
+    installedAt: row.installedAt || row.createdAt || "",
+    updatedAt: row.updatedAt || row.installedAt || "",
+    previous: row.previous && row.previous.version ? { version: row.previous.version, savedAt: row.previous.savedAt || "" } : null,
+    pendingUpdate: pending ? publicInstallUpdate(pending) : null
+  };
+}
+
+function installsFor(userId) {
+  ensureInstallData();
+  return db.installs
+    .filter((row) => row && row.userId === userId && row.status === "active")
+    .sort((a, b) => String(b.updatedAt || b.installedAt).localeCompare(String(a.updatedAt || a.installedAt)))
+    .map(publicInstall);
+}
+
+function normalizeOptionalPermissions(config, input) {
+  const allOptional = config.permissions.filter((item) => !item.required).map((item) => item.id);
+  if (!Array.isArray(input)) return allOptional;
+  const known = new Set(config.permissions.map((item) => item.id));
+  for (const id of input) {
+    if (typeof id !== "string" || !known.has(id)) throw fail(400, "Choose valid permissions.");
+  }
+  return Array.from(new Set(input.filter((id) => allOptional.includes(id))));
+}
+
+function createInstallRecord(user, extId, options = {}) {
+  ensureInstallData();
+  const context = INSTALL_CONTEXTS.includes(options.context) ? options.context : "private";
+  const chatId = cleanText(options.chatId, 80);
+  const existing = db.installs.find((row) => row && row.userId === user.id && row.extId === extId && row.context === context && (context === "private" || row.chatId === chatId));
+  if (existing) return { install: existing, created: false };
+  const config = installConfigFor(extId);
+  const allowedOptional = normalizeOptionalPermissions(config, options.optionalPermissions);
+  const permissions = config.permissions.map((permission) => ({
+    ...permission,
+    granted: Boolean(permission.required || allowedOptional.includes(permission.id))
+  }));
+  const groups = permissions.find((permission) => permission.id === "groups");
+  if (context !== "private" && groups && !groups.granted) throw fail(400, "Allow the group permission to install this tool in a group or channel.");
+  const now = nowISO();
+  const row = {
+    id: newId("ins"),
+    userId: user.id,
+    extId,
+    extName: extensionName(extId) || "This tool",
+    context,
+    chatId,
+    chatTitle: cleanText(options.chatTitle, 80),
+    tgId: cleanText(options.tgId, 40),
+    version: config.version,
+    permissions,
+    commands: config.commands,
+    bundle: config.bundle,
+    setup: { ...config.setup, appliedAt: now, source: options.source || "web" },
+    status: "active",
+    installedAt: now,
+    updatedAt: now,
+    previous: null
+  };
+  db.installs.unshift(row);
+  if (row.tgId) connectExtension(user, row.tgId, extId, "install");
+  saveDB();
+  return { install: row, created: true };
+}
+
+function applyInstallUpdate(user, install, update) {
+  if (!install || install.userId !== user.id) throw fail(404, "That installed tool was not found.");
+  if (!update) throw fail(409, "This tool is up to date.");
+  const previousPermissions = new Map((Array.isArray(install.permissions) ? install.permissions : []).map((item) => [item.id, item]));
+  const permissions = (Array.isArray(update.permissions) ? update.permissions : []).map((permission) => ({
+    ...permission,
+    granted: Boolean(permission.required || (previousPermissions.get(permission.id) && previousPermissions.get(permission.id).granted))
+  }));
+  const now = nowISO();
+  install.previous = {
+    version: install.version,
+    permissions: Array.isArray(install.permissions) ? install.permissions : [],
+    commands: Array.isArray(install.commands) ? install.commands : [],
+    bundle: Array.isArray(install.bundle) ? install.bundle : [],
+    setup: isPlainObject(install.setup) ? install.setup : {},
+    savedAt: now
+  };
+  install.version = update.version;
+  install.permissions = permissions;
+  install.commands = Array.isArray(update.commands) ? update.commands : [];
+  install.bundle = Array.isArray(update.bundle) ? update.bundle : [];
+  install.setup = { ...(isPlainObject(update.setup) ? update.setup : {}), appliedAt: now, source: "update" };
+  install.updatedAt = now;
+  saveDB();
+  return publicInstall(install);
+}
+
+function rollbackInstall(user, install) {
+  if (!install || install.userId !== user.id) throw fail(404, "That installed tool was not found.");
+  if (!install.previous || !install.previous.version) throw fail(409, "No earlier version is saved for this tool.");
+  const now = nowISO();
+  const current = {
+    version: install.version,
+    permissions: Array.isArray(install.permissions) ? install.permissions : [],
+    commands: Array.isArray(install.commands) ? install.commands : [],
+    bundle: Array.isArray(install.bundle) ? install.bundle : [],
+    setup: isPlainObject(install.setup) ? install.setup : {},
+    savedAt: now
+  };
+  install.version = install.previous.version;
+  install.permissions = Array.isArray(install.previous.permissions) ? install.previous.permissions : [];
+  install.commands = Array.isArray(install.previous.commands) ? install.previous.commands : [];
+  install.bundle = Array.isArray(install.previous.bundle) ? install.previous.bundle : [];
+  install.setup = { ...(isPlainObject(install.previous.setup) ? install.previous.setup : {}), appliedAt: now, source: "rollback" };
+  install.previous = current;
+  install.updatedAt = now;
+  saveDB();
+  return publicInstall(install);
+}
+
+function publishInstallUpdate(user, extId, body) {
+  ensureInstallData();
+  const pub = db.published.find((item) => item.id === extId);
+  if (!pub) throw fail(404, "That listing is not live.");
+  if (pubOwnerId(pub) !== user.id) throw fail(403, "Only the builder of this listing can publish an update.");
+  if (!user.emailVerifiedAt) throw fail(403, "Verify your email before you publish an update.");
+  const version = cleanText(body.version, 20).replace(/^v/i, "");
+  if (!/^\d+(\.\d+){1,3}$/.test(version)) throw fail(400, "Enter a version like 1.1.0.", { version: "Enter a version like 1.1.0." });
+  const title = cleanText(body.title, 80);
+  if (title.length < 2) throw fail(400, "Add a short update title.", { title: "Add a short update title." });
+  const notes = cleanText(body.notes, 600);
+  const rawChanges = Array.isArray(body.changes) ? body.changes : (typeof body.changes === "string" ? body.changes.split(/\r?\n/) : []);
+  const changes = rawChanges.map((item) => cleanText(item, 160)).filter(Boolean).slice(0, 8);
+  if (!changes.length) changes.push(title);
+  const base = installConfigFor(extId);
+  if (compareInstallVersions(version, base.version) <= 0) throw fail(400, `Choose a version newer than ${base.version}.`, { version: `Choose a version newer than ${base.version}.` });
+  if (db.installUpdates.some((row) => row && row.extId === extId && row.version === version)) throw fail(409, "This version already has an update.");
+  const config = cleanInstallConfig({ ...body, version }, extId, base);
+  saveInstallConfig(extId, config, user);
+  const row = {
+    id: newId("upd"),
+    extId,
+    version,
+    title,
+    notes,
+    changes,
+    permissions: config.permissions,
+    commands: config.commands,
+    bundle: config.bundle,
+    setup: config.setup,
+    demo: config.demo,
+    publishedAt: nowISO(),
+    publishedBy: user.id,
+    publishedByName: user.name || "Builder"
+  };
+  db.installUpdates = [row, ...db.installUpdates.filter((item) => item && item !== row)].slice(0, 500);
+  db.installs.forEach((install) => {
+    if (install && install.extId === extId && install.userId !== user.id) {
+      notifyUser(install.userId, {
+        kind: "update",
+        title: `Update ready for ${pub.name}`,
+        body: `Version ${version}: ${title}. Open the install center to approve it or keep the current version.`,
+        href: "#library"
+      });
+    }
+  });
+  saveDB();
+  return { update: publicInstallUpdate(row), config: publicInstallConfig(extId) };
+}
+
+function pruneInstallSessions() {
+  ensureInstallData();
+  const now = Date.now();
+  const before = db.installSessions.length;
+  db.installSessions = db.installSessions.filter((row) => row && Date.parse(row.expiresAt) > now);
+  return db.installSessions.length !== before;
+}
+
+function createInstallSession(user, extId, options = {}) {
+  ensureInstallData();
+  pruneInstallSessions();
+  const config = installConfigFor(extId);
+  const context = INSTALL_CONTEXTS.includes(options.context) ? options.context : "private";
+  const allowedOptional = normalizeOptionalPermissions(config, options.optionalPermissions);
+  if (context !== "private" && config.permissions.some((item) => item.id === "groups") && !allowedOptional.includes("groups")) {
+    allowedOptional.push("groups");
+  }
+  const code = crypto.randomBytes(6).toString("hex");
+  const now = Date.now();
+  db.installSessions = db.installSessions.filter((row) => !(row && row.userId === user.id && row.extId === extId && row.context === context));
+  const row = {
+    id: newId("ireq"),
+    codeHash: sha256(`install:${code}`),
+    userId: user.id,
+    extId,
+    context,
+    allowedOptional,
+    status: "link",
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + INSTALL_SESSION_TTL_MS).toISOString()
+  };
+  db.installSessions.unshift(row);
+  const mine = db.installSessions.filter((item) => item && item.userId === user.id);
+  if (mine.length > 8) db.installSessions = db.installSessions.filter((item) => item && !mine.slice(8).includes(item));
+  if (!options.skipSave) saveDB();
+  const bot = encodeURIComponent(TELEGRAM_BOT);
+  const start = `inst_${extId}_${code}`;
+  const links = {
+    private: `https://t.me/${bot}?start=${start}`,
+    group: `https://t.me/${bot}?startgroup=${start}`,
+    channel: `https://t.me/${bot}?startchannel=${start}`
+  };
+  let qr = "";
+  try { qr = qrSvg(links[context] || links.private, { label: `Install ${extensionName(extId) || "tool"} in Telegram` }); } catch (error) { qr = ""; }
+  return {
+    session: { id: row.id, extId, context, expiresAt: row.expiresAt },
+    links,
+    qrSvg: qr
+  };
+}
+
+function installSessionByCode(extId, code) {
+  if (!INSTALL_CODE_RE.test(String(code || ""))) return null;
+  ensureInstallData();
+  const hash = sha256(`install:${code}`);
+  const now = Date.now();
+  return db.installSessions.find((row) => row && row.extId === extId && row.codeHash === hash && Date.parse(row.expiresAt) > now) || null;
 }
 
 /* Only the safe parts of a scan result go to visitors. */
@@ -1685,15 +3777,19 @@ function adminView() {
     .filter((request) => request.status !== "approved")
     .map(showcaseQueueItem)
     .filter(Boolean);
+  const editItems = (Array.isArray(db.listingEdits) ? db.listingEdits : [])
+    .filter((edit) => edit && edit.status !== "approved")
+    .map(editQueueItem)
+    .filter(Boolean);
   const items = db.submissions
     .map((sub) => ({ ...publicSubmission(sub), builderName: sub.builderName || "", builderEmail: sub.builderEmail || "" }))
-    .concat(showcaseItems)
+    .concat(showcaseItems, editItems)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   const notices = (Array.isArray(db.reviewerNotices) ? db.reviewerNotices : [])
     .slice(0, MAX_REVIEWER_NOTICES)
     .map(publicReviewerNotice);
   const issueReports = (Array.isArray(db.issueReports) ? db.issueReports : []).slice(0, 50).map(publicIssueReport);
-  return { counts: adminCounts(), submissions: items, notices, issueReports, issueReportCounts: issueReportCounts(), compat: compatOverview(), engine: engineView() };
+  return { counts: adminCounts(), submissions: items, notices, issueReports, issueReportCounts: issueReportCounts(), compat: compatOverview(true), engine: engineView() };
 }
 
 /* ---------- Admin panel: store overview, users, settings, and the action log ---------- */
@@ -1782,7 +3878,7 @@ function adminUserRow(user, now) {
     saved: db.saved.filter((row) => row.userId === user.id).length,
     sessions: db.sessions.filter((session) => session.userId === user.id && session.expiresAt > now).length,
     /* Same session records as the account's own device list; never includes a token hash or IP address. */
-    devices: sessionsForUser(user.id, null)
+    devices: sessionsForUser(user.id, null).map(({ ip, ...rest }) => rest)
   };
 }
 
@@ -1837,7 +3933,7 @@ function adminPanelView() {
     dataBytes = 0;
   }
   const media = dirUsage(path.join(DATA_DIR, "media"));
-  const compat = compatOverview();
+  const compat = compatOverview(true);
   return {
     generatedAt: nowISO(),
     overview: {
@@ -1858,6 +3954,9 @@ function adminPanelView() {
         showcasePending
       },
       saved: db.saved.length,
+      community: {
+        openReports: (Array.isArray(db.contentReports) ? db.contentReports : []).filter((row) => row && row.status === "open").length
+      },
       linkedTelegram: db.telegramLinks.length,
       connected: db.telegramConnected.length,
       reports: reportCounts.open,
@@ -1911,6 +4010,10 @@ function adminPanelView() {
     users,
     invites,
     reports,
+    approvals: pendingAdminApprovals(),
+    cspReports: (Array.isArray(db.cspReports) ? db.cspReports : []).slice(0, 20),
+    feedback: feedbackPanelRows(),
+    monitoring: monitoringAdminView(),
     log: (Array.isArray(db.adminLog) ? db.adminLog : []).slice(0, 60)
   };
 }
@@ -2053,7 +4156,7 @@ function publicEngineReport(report) {
 
 /* One place that publishes, takes down, and tells the builder about a review
    decision. Human reviewers and the auto-review engine both use it. */
-function applyReviewDecision(submission, { status, note = "", reviewer = "", auto = false, restored = false } = {}) {
+function applyReviewDecision(submission, { status, note = "", reviewer = "", auto = false, restored = false, req = null } = {}) {
   const nextStatus = status;
   submission.status = nextStatus;
   submission.reviewNote = note;
@@ -2072,6 +4175,8 @@ function applyReviewDecision(submission, { status, note = "", reviewer = "", aut
       privacy: submission.privacy,
       worksIn: submission.worksIn,
       media: Array.isArray(submission.media) ? submission.media : [],
+      ownerId: submission.userId || (existing && existing.ownerId) || "",
+      releases: existing && Array.isArray(existing.releases) ? existing.releases : [],
       publishedAt: existing ? existing.publishedAt : nowISO()
     };
     if (existing) Object.assign(existing, record);
@@ -2084,6 +4189,21 @@ function applyReviewDecision(submission, { status, note = "", reviewer = "", aut
       version: "1.0.0",
       action: "publish"
     }, { persist: false });
+    if (!existing) {
+      const builder = pubOwnerId(record);
+      if (builder) {
+        followerIdsFor(builder).forEach((userId) => {
+          if (userId === builder) return;
+          notifyUser(userId, {
+            kind: "builder",
+            title: `${submission.name} is live`,
+            body: `A builder you follow published ${submission.name}.`,
+            href: `#/extension/${publishedId}`
+          });
+        });
+        if (req) void emailFollowersNewListing(req, builder, { id: publishedId, name: submission.name });
+      }
+    }
     notifyUser(submission.userId, {
       kind: "review",
       title: restored ? "Your listing is back in the store" : (auto ? "Your listing passed auto-review" : "Your listing is live"),
@@ -2121,6 +4241,7 @@ function applyReviewDecision(submission, { status, note = "", reviewer = "", aut
 async function emailReviewDecision(req, submission, { approved, note }) {
   if (!mailConfigured()) return;
   const owner = db.users.find((item) => item.id === submission.userId);
+  if (owner && !notifyPrefAllows(owner.id, "decisions")) return;
   const to = (owner && owner.email) || submission.builderEmail || "";
   if (!to) return;
   const base = siteBaseURL(req) || `http://localhost:${PORT}`;
@@ -2132,22 +4253,7 @@ async function emailReviewDecision(req, submission, { approved, note }) {
     base,
     name: (owner && owner.name) || submission.builderName || ""
   });
-  try {
-    await sendMail({
-      host: MAIL_HOST,
-      port: MAIL_PORT,
-      secure: MAIL_SECURE,
-      user: MAIL_USER,
-      pass: MAIL_PASS,
-      from: MAIL_FROM,
-      to,
-      subject: mail.subject,
-      text: mail.text,
-      html: mail.html
-    });
-  } catch (error) {
-    console.warn("Review decision email failed:", error.message);
-  }
+  queueMail({ ...mailMessageFor({ email: to }, mail.subject, mail.text, mail.html) }, "Review decision email");
 }
 
 /* How far the optional AI second pass can go. It only runs on rule "human"
@@ -2226,6 +4332,8 @@ async function runAutoReview(submission, { req = null, reviewer = "Auto-review e
       report.summary = aiSummary(report, ai);
     }
   }
+  /* A person may have reviewed or deleted this submission while the AI check was running. */
+  if (!db.submissions.includes(submission) || submission.status !== "pending") return null;
   report.auto = report.decision !== "human";
   submission.engine = report;
   if (report.decision === "approve" || report.decision === "reject") {
@@ -2234,7 +4342,8 @@ async function runAutoReview(submission, { req = null, reviewer = "Auto-review e
       status: approved ? "approved" : "rejected",
       note: report.summary,
       reviewer,
-      auto: true
+      auto: true,
+      req
     });
     if (req) await emailReviewDecision(req, submission, { approved, note: report.summary });
   }
@@ -2290,7 +4399,8 @@ function startAutoReviewBatch(admin, req) {
           batch.skipped += 1;
         } else {
           const report = await runAutoReview(submission, { reviewer, req });
-          if (report && report.decision === "approve") batch.approved += 1;
+          if (!report && (!db.submissions.includes(submission) || submission.status !== "pending")) batch.skipped += 1;
+          else if (report && report.decision === "approve") batch.approved += 1;
           else if (report && report.decision === "reject") batch.rejected += 1;
           else batch.human += 1;
         }
@@ -2331,6 +4441,15 @@ function publicPublished(pub) {
     media: Array.isArray(pub.media) ? pub.media : [],
     scan: scanSummary(submission && submission.scan),
     compat: compatState(pub.id),
+    owner: pubOwnerInfo(pub),
+    releases: publicReleases(pub),
+    review: reviewSummaryFor(pub.id),
+    verified: Boolean(pub.botVerified && pub.botVerified.verifiedAt),
+    botVerified: pub.botVerified && pub.botVerified.verifiedAt ? {
+      username: pub.botVerified.username || "",
+      name: pub.botVerified.name || "",
+      verifiedAt: pub.botVerified.verifiedAt || ""
+    } : null,
     publishedAt: pub.publishedAt
   };
 }
@@ -2398,12 +4517,11 @@ function cleanSubmissionMedia(input, errors, options = {}) {
   const seen = new Set();
   for (const item of raw) {
     const url = typeof item === "string" ? item : (item && typeof item === "object" && typeof item.url === "string" ? item.url : "");
-    const match = /^\/api\/media\/([^/]+)$/.exec(url.trim());
-    if (!match || !SAFE_MEDIA_FILE_RE.test(match[1]) || seen.has(match[1])) {
+    const filename = mediaFilenameFromURL(url);
+    if (!filename || !SAFE_MEDIA_FILE_RE.test(filename) || seen.has(filename)) {
       errors.media = "Upload photos and videos with the showcase picker before you send the listing.";
       return [];
     }
-    const filename = match[1];
     const mimeType = EXT_TO_MIME[filename.split(".").pop()] || "";
     let stats = null;
     try {
@@ -2425,7 +4543,7 @@ function cleanSubmissionMedia(input, errors, options = {}) {
     }
     seen.add(filename);
     list.push({
-      url: `/api/media/${filename}`,
+      url: mediaPublicURL(filename),
       type: mimeType.startsWith("video/") ? "video" : "image",
       mimeType,
       size: stats.size
@@ -2457,6 +4575,7 @@ const TICKET_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz234567
 const TELEGRAM_INIT_MAX_AGE = 24 * 60 * 60; // seconds
 const START_PARAM_RE = /^ext_([a-z0-9][a-z0-9-]{0,39})(?:_([A-Za-z0-9]{12}))?$/;
 const PAIR_PARAM_RE = /^pair_([A-Za-z0-9]{12})$/;
+const MULTI_PARAM_RE = /^multi_([A-Za-z0-9]{12})$/;
 
 function webhookSecret() {
   if (TELEGRAM_WEBHOOK_SECRET) return TELEGRAM_WEBHOOK_SECRET;
@@ -2470,24 +4589,72 @@ function safeEqual(a, b) {
   return left.length === right.length && crypto.timingSafeEqual(left, right);
 }
 
-/* Listing names for the bot come from files/app.js, so the bot and the page agree. */
-const BUILTIN_NAMES = (() => {
-  const names = new Map();
+/* The built-in catalog comes from files/app.js, so the bot, the page, and search agree. */
+const BUILTIN_CATEGORY_LABELS = {
+  ai: "AI",
+  productivity: "Productivity",
+  finance: "Finance",
+  design: "Design",
+  music: "Music",
+  lifestyle: "Lifestyle",
+  developer: "Developer"
+};
+const BUILTIN_CATALOG = (() => {
   try {
     const source = fs.readFileSync(path.join(FILES_DIR, "app.js"), "utf8");
     const start = source.indexOf("const EXTENSIONS = [");
     const end = source.indexOf("const CATEGORIES", start + 1);
-    if (start !== -1) {
-      const block = source.slice(start, end === -1 ? source.length : end);
-      const re = /id:\s*"([a-z0-9][a-z0-9-]{0,39})",\s*\n\s*name:\s*"([^"]+)"/g;
-      let match;
-      while ((match = re.exec(block))) names.set(match[1], match[2]);
-    }
+    if (start === -1) return [];
+    const block = source.slice(start, end === -1 ? source.length : end);
+    const open = block.indexOf("[");
+    const close = block.lastIndexOf("];");
+    if (open === -1 || close === -1) return [];
+    const list = vm.runInNewContext(`(${block.slice(open, close + 1)})`, Object.create(null), { timeout: 1000 });
+    if (!Array.isArray(list)) return [];
+    return list.filter((item) => item && item.id).map((item) => ({
+      ...item,
+      worksIn: Array.isArray(item.worksIn) ? item.worksIn : ["Chats"],
+      verified: true,
+      builtin: true,
+      community: false,
+      categoryLabel: BUILTIN_CATEGORY_LABELS[item.category] || item.category,
+      pitch: item.desc || "",
+      installs: Math.max(0, Number(item.installs) || 0)
+    }));
   } catch (error) {
-    console.warn("Could not read listing names from files/app.js:", error.message);
+    console.warn("Could not read built-in listings from files/app.js:", error.message);
+    return [];
   }
-  return names;
 })();
+const BUILTIN_NAMES = new Map(BUILTIN_CATALOG.map((ext) => [ext.id, ext.name]));
+
+function catalogListingForPublished(pub) {
+  const row = publicPublished(pub);
+  const added = Math.floor((Date.parse(row.publishedAt) || 0) / 60000);
+  const rating = row.review && Number(row.review.count) ? Number(row.review.average) || 0 : 0;
+  const categoryLabel = BUILTIN_CATEGORY_LABELS[row.category] || row.category;
+  return {
+    ...row,
+    community: true,
+    builtin: false,
+    categoryLabel,
+    added,
+    rating,
+    installs: Math.max(0, Number(row.adds) || 0),
+    desc: row.pitch,
+    keywords: [row.name, row.pitch, categoryLabel, Array.isArray(row.worksIn) ? row.worksIn.join(" ") : ""].join(" ").toLowerCase()
+  };
+}
+
+function catalogRows() {
+  return [...BUILTIN_CATALOG, ...db.published.map(catalogListingForPublished)];
+}
+
+function catalogVersion() {
+  const signature = BUILTIN_CATALOG.map((ext) => `${ext.id}:${ext.name}:${ext.category}:${(ext.worksIn || []).join(",")}`).join("|") +
+    "|" + db.published.map((pub) => `${pub.id}:${pub.publishedAt || ""}:${pub.name || ""}:${pub.pitch || ""}:${pub.category || ""}`).join("|");
+  return crypto.createHash("sha1").update(signature).digest("hex").slice(0, 12);
+}
 
 function extensionName(extId) {
   if (BUILTIN_NAMES.has(extId)) return BUILTIN_NAMES.get(extId);
@@ -2530,6 +4697,18 @@ function redeemTicket(value) {
   const user = db.users.find((item) => item.id === row.userId) || null;
   saveDB();
   return user;
+}
+
+/* A multi-connect ticket holds several listing ids and connects them all in one Telegram start. */
+function redeemMultiTicket(value) {
+  if (!/^[A-Za-z0-9]{12}$/.test(String(value || ""))) return null;
+  const now = Date.now();
+  const row = db.telegramTickets.find((item) => item.ticket === value && item.expiresAt > now && Array.isArray(item.extIds));
+  if (!row) return null;
+  db.telegramTickets = db.telegramTickets.filter((item) => item !== row);
+  const user = db.users.find((item) => item.id === row.userId) || null;
+  saveDB();
+  return user ? { user, extIds: row.extIds.filter((id) => typeof id === "string" && EXT_ID_RE.test(id)) } : null;
 }
 
 function telegramLinkFor(tgId) {
@@ -2595,6 +4774,10 @@ function connectedFor(userId) {
 function parseStartParam(raw) {
   const value = cleanText(raw, 80);
   if (!value) return null;
+  const installMatch = /^inst_([a-z0-9][a-z0-9-]{0,39})_([a-f0-9]{12})$/.exec(value);
+  if (installMatch) return { extId: installMatch[1], ticket: "", installCode: installMatch[2] };
+  const multiMatch = MULTI_PARAM_RE.exec(value);
+  if (multiMatch) return { extId: "", ticket: multiMatch[1], multi: true };
   const pairMatch = PAIR_PARAM_RE.exec(value);
   if (pairMatch) return { extId: "", ticket: pairMatch[1], pair: true };
   const match = START_PARAM_RE.exec(value);
@@ -2612,25 +4795,35 @@ function telegramStatus() {
   return { ...base, handler: "no-url" };
 }
 
-/* A small, cached probe for the public status page. It never returns the bot token. */
-async function telegramProbeCall(method, payload = {}, timeoutMs = 6000) {
-  if (!TELEGRAM_BOT_TOKEN) return { ok: false, status: 0, error: "No bot token is set on this server." };
-  try {
-    const response = await fetch(`${TELEGRAM_API_BASE}/bot${TELEGRAM_BOT_TOKEN}/${method}`, {
+/* One Telegram Bot API call with safe retries. */
+async function telegramRequest(token, method, payload, timeoutMs) {
+  return withRetry(async () => {
+    const response = await fetch(`${TELEGRAM_API_BASE}/bot${token}/${method}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(payload || {}),
       signal: AbortSignal.timeout(timeoutMs)
     });
     const data = await response.json().catch(() => null);
     if (!response.ok || !data || data.ok !== true) {
-      const description = data && data.description ? cleanText(data.description, 200) : "";
-      return { ok: false, status: response.status, error: description || `Telegram answered with ${response.status}.` };
+      const error = new Error((data && data.description) || `Telegram answered with ${response.status}.`);
+      error.status = response.status;
+      throw error;
     }
-    return { ok: true, status: response.status, result: data.result };
+    return data.result;
+  }, { attempts: TELEGRAM_RETRY_ATTEMPTS, baseDelayMs: TELEGRAM_RETRY_BASE_MS, shouldRetry: isRetryableError });
+}
+
+/* A small, cached probe for the public status page. It never returns the bot token. */
+async function telegramProbeCall(method, payload = {}, timeoutMs = 6000) {
+  if (!TELEGRAM_BOT_TOKEN) return { ok: false, status: 0, error: "No bot token is set on this server." };
+  try {
+    const result = await telegramRequest(TELEGRAM_BOT_TOKEN, method, payload, timeoutMs);
+    return { ok: true, status: 200, result };
   } catch (error) {
     const timedOut = /timeout|timed out|aborted/i.test(String(error && error.message));
-    return { ok: false, status: 0, error: timedOut ? "Telegram did not answer in time." : "Could not reach Telegram from this server." };
+    const status = Number(error && error.status) || 0;
+    return { ok: false, status, error: timedOut ? "Telegram did not answer in time." : (status ? error.message : "Could not reach Telegram from this server.") };
   }
 }
 
@@ -2697,7 +4890,7 @@ function statusHistoryPayload() {
   return { windowHours: STATUS_HISTORY_HOURS, bucketMinutes: Math.round(STATUS_HISTORY_BUCKET_MS / 60000), buckets };
 }
 
-async function readTelegramStatus(force = false) {
+async function readTelegramStatus(force = false, ignoreMin = false) {
   const base = { bot: TELEGRAM_BOT, mode: TELEGRAM_HANDOFF, handler: telegramStatus().handler };
   const emptyWebhook = { status: "not_set_up", url: "", configuredUrl: "", matches: false, pending: 0, lastError: "", lastErrorAt: "" };
   const emptyPolling = { active: telegramPolling, lastPollAt: telegramLastPollAt, lastError: telegramLastPollError };
@@ -2716,7 +4909,7 @@ async function readTelegramStatus(force = false) {
   const now = Date.now();
   if (telegramProbeCache.data) {
     const age = now - telegramProbeCache.at;
-    if (age < (force ? STATUS_PROBE_MIN_MS : STATUS_PROBE_TTL_MS)) return telegramProbeCache.data;
+    if (age < (force ? (ignoreMin ? 0 : STATUS_PROBE_MIN_MS) : STATUS_PROBE_TTL_MS)) return telegramProbeCache.data;
   }
   if (telegramProbeCache.promise) return telegramProbeCache.promise;
   telegramProbeCache.promise = (async () => {
@@ -2800,18 +4993,7 @@ async function readTelegramStatus(force = false) {
 async function telegramCall(method, payload, timeoutMs = 10000) {
   if (!TELEGRAM_BOT_TOKEN) return null;
   try {
-    const response = await fetch(`${TELEGRAM_API_BASE}/bot${TELEGRAM_BOT_TOKEN}/${method}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-    const data = await response.json().catch(() => null);
-    if (!response.ok || !data || data.ok !== true) {
-      console.warn(`Telegram ${method} failed: ${(data && data.description) || response.status}`);
-      return null;
-    }
-    return data.result;
+    return await telegramRequest(TELEGRAM_BOT_TOKEN, method, payload, timeoutMs);
   } catch (error) {
     console.warn(`Telegram ${method} failed: ${error.message}`);
     return null;
@@ -2821,28 +5003,1184 @@ async function telegramCall(method, payload, timeoutMs = 10000) {
 /* Check a token someone pasted into the setup wizard. It is never stored or logged. */
 async function telegramCallWithToken(token, method, payload = {}, timeoutMs = 8000) {
   try {
-    const response = await fetch(`${TELEGRAM_API_BASE}/bot${token}/${method}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs)
+    return { ok: true, result: await telegramRequest(token, method, payload, timeoutMs) };
+  } catch (error) {
+    return { ok: false, status: Number(error && error.status) || 0, description: error.message || "Could not reach Telegram." };
+  }
+}
+
+/* ---------- App health monitoring ---------- */
+const MONITOR_CHECK_LABELS = {
+  heartbeat: "Heartbeat check",
+  responseTimes: "Response times",
+  telegramLink: "Telegram link",
+  database: "Database",
+  installFlow: "Install flow",
+  scripted: "Scripted user test",
+  certificate: "Certificate and domain",
+  errors: "Server errors"
+};
+const RESPONSE_KIND_LABELS = { home: "Home page", api: "API", miniapp: "Mini App" };
+const responseSamples = { home: [], api: [], miniapp: [] };
+let monitorTickPromise = null;
+let monitorTimer = null;
+
+function ensureMonitoring() {
+  if (!isPlainObject(db.monitoring)) db.monitoring = defaultMonitoringState();
+  const m = db.monitoring;
+  if (!isPlainObject(m.checks)) m.checks = {};
+  if (!Array.isArray(m.incidents)) m.incidents = [];
+  if (!Array.isArray(m.alerts)) m.alerts = [];
+  if (!isPlainObject(m.response)) m.response = { windowSeconds: Math.round(MONITOR_RESPONSE_WINDOW_MS / 1000), categories: {} };
+  if (!isPlainObject(m.response.categories)) m.response.categories = {};
+  if (!Array.isArray(m.slowRequests)) m.slowRequests = [];
+  if (!Array.isArray(m.errors)) m.errors = [];
+  if (!isPlainObject(m.installFlow)) m.installFlow = { buckets: {}, lastAlertAt: "" };
+  if (!isPlainObject(m.installFlow.buckets)) m.installFlow.buckets = {};
+  if (typeof m.installFlow.lastAlertAt !== "string") m.installFlow.lastAlertAt = "";
+  if (!isPlainObject(m.daily)) m.daily = {};
+  if (!isPlainObject(m.maintenance)) m.maintenance = { until: "", reason: "", setAt: "", setBy: "" };
+  if (!isPlainObject(m.weekly)) m.weekly = { baseAt: "", lastSentAt: "", lastReport: null };
+  if (!m.weekly.baseAt) m.weekly.baseAt = new Date().toISOString();
+  if (!isPlainObject(m.lastRuns)) m.lastRuns = {};
+  if (typeof m.lastRunAt !== "string") m.lastRunAt = "";
+  if (typeof m.startedAt !== "string" || !m.startedAt) m.startedAt = new Date().toISOString();
+  return m;
+}
+
+function monitorMaintenanceActive(now = Date.now()) {
+  const m = ensureMonitoring();
+  const until = Date.parse(m.maintenance && m.maintenance.until ? m.maintenance.until : "");
+  return Number.isFinite(until) && until > now;
+}
+
+function databaseState() {
+  let readable = false;
+  let sizeBytes = 0;
+  let fileMtimeMs = 0;
+  let error = "";
+  try {
+    const text = fs.readFileSync(DB_FILE, "utf8");
+    sizeBytes = Buffer.byteLength(text);
+    const parsed = JSON.parse(text);
+    readable = isPlainObject(parsed) && Array.isArray(parsed.users);
+    if (!readable) error = "The database file is not valid.";
+    try { fileMtimeMs = fs.statSync(DB_FILE).mtimeMs; } catch (statError) { fileMtimeMs = 0; }
+  } catch (readError) {
+    error = readError && readError.code === "ENOENT" ? "The database file is not saved yet." : "The database file could not be read.";
+  }
+  let writable = false;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.accessSync(DATA_DIR, fs.constants.W_OK);
+    writable = true;
+  } catch (writeError) {
+    if (!error) error = "The data folder is not writable.";
+  }
+  const backups = backupInfo();
+  const backupAt = backups.latestAt ? Date.parse(backups.latestAt) : 0;
+  const backupAgeMs = backupAt ? Math.max(0, Date.now() - backupAt) : null;
+  const backupStale = !backupAt || (fileMtimeMs > 0 && fileMtimeMs - backupAt > MONITOR_BACKUP_MAX_AGE_MS);
+  return {
+    ok: readable && writable,
+    readable,
+    writable,
+    sizeBytes,
+    fileMtimeAt: fileMtimeMs ? new Date(fileMtimeMs).toISOString() : "",
+    lastBackupAt: backups.latestAt || "",
+    backupAgeSeconds: backupAgeMs === null ? null : Math.round(backupAgeMs / 1000),
+    backupStale,
+    backups: backups.count,
+    error
+  };
+}
+
+function healthStatus() {
+  const database = databaseState();
+  const ok = database.ok;
+  return {
+    ok,
+    status: ok ? "up" : "degraded",
+    app: "TeleForge",
+    version: APP_VERSION,
+    time: nowISO(),
+    startedAt: SERVER_STARTED_AT,
+    uptimeSeconds: Math.max(0, Math.floor(process.uptime())),
+    database,
+    telegram: telegramStatus(),
+    mail: mailConfigured() ? "smtp" : "off",
+    startup: { ok: startupReport.ok, issues: startupReport.issues, checkedAt: startupReport.checkedAt }
+  };
+}
+
+function monitorSelfBase() {
+  return `http://127.0.0.1:${PORT}`;
+}
+
+function responseKindFor(req, url) {
+  if (!req || !url || req.headers["x-teleforge-monitor"] === "1") return "";
+  if (url.pathname.startsWith("/api/telegram/miniapp")) return "miniapp";
+  if (req.method !== "GET" && req.method !== "HEAD") return "";
+  if (url.pathname === "/health" || url.pathname === "/api/health" || url.pathname === "/api/status" || url.pathname.startsWith("/api/admin/monitoring")) return "";
+  if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return "api";
+  if (url.pathname === "/" || url.pathname === "/index.html") return "home";
+  return "";
+}
+
+function recordRequestSample(kind, req, res, url, startNs) {
+  if (!kind) return;
+  const durationMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+  const now = Date.now();
+  const arr = responseSamples[kind];
+  if (!arr) return;
+  arr.push({ at: now, ms: durationMs });
+  while (arr.length && arr[0].at < now - MONITOR_RESPONSE_WINDOW_MS) arr.shift();
+  if (arr.length > 500) arr.splice(0, arr.length - 500);
+  const limitMs = MONITOR_RESPONSE_LIMITS[kind];
+  if (durationMs > limitMs) {
+    const m = ensureMonitoring();
+    m.slowRequests.unshift({
+      at: new Date(now).toISOString(),
+      kind,
+      label: RESPONSE_KIND_LABELS[kind] || kind,
+      method: req.method,
+      path: cleanText(url.pathname, 160),
+      status: res.statusCode,
+      durationMs: Math.round(durationMs),
+      limitMs
+    });
+    if (m.slowRequests.length > 100) m.slowRequests.length = 100;
+  }
+}
+
+function computeResponseStats(kind, now = Date.now()) {
+  const arr = responseSamples[kind] || [];
+  while (arr.length && arr[0].at < now - MONITOR_RESPONSE_WINDOW_MS) arr.shift();
+  const limitMs = MONITOR_RESPONSE_LIMITS[kind];
+  const count = arr.length;
+  const total = arr.reduce((sum, item) => sum + item.ms, 0);
+  const maxMs = count ? Math.max(...arr.map((item) => item.ms)) : 0;
+  const averageMs = count ? total / count : 0;
+  const slowCount = arr.filter((item) => item.ms > limitMs).length;
+  const status = count === 0 ? "waiting" : averageMs > limitMs ? "warn" : "ok";
+  return {
+    kind,
+    label: RESPONSE_KIND_LABELS[kind] || kind,
+    status,
+    limitMs,
+    windowSeconds: Math.round(MONITOR_RESPONSE_WINDOW_MS / 1000),
+    samples: count,
+    averageMs: count ? Math.round(averageMs * 10) / 10 : null,
+    maxMs: count ? Math.round(maxMs * 10) / 10 : null,
+    slowCount,
+    checkedAt: nowISO()
+  };
+}
+
+function responseAdminSnapshot(m) {
+  const categories = {};
+  ["home", "api", "miniapp"].forEach((kind) => {
+    const live = computeResponseStats(kind);
+    const stored = m.response && m.response.categories && m.response.categories[kind];
+    if (live.samples > 0 || !stored || typeof stored !== "object") categories[kind] = live;
+    else categories[kind] = { ...stored, fromLastRun: true };
+  });
+  return { windowSeconds: Math.round(MONITOR_RESPONSE_WINDOW_MS / 1000), categories };
+}
+
+function installFlowBucketKey(ms = Date.now()) {
+  return String(Math.floor(ms / 3600000) * 3600000);
+}
+
+function recordInstallFlowEvent(type) {
+  if (!["link", "start", "complete", "fail"].includes(type)) return;
+  const m = ensureMonitoring();
+  const now = Date.now();
+  const key = installFlowBucketKey(now);
+  const bucket = isPlainObject(m.installFlow.buckets[key]) ? m.installFlow.buckets[key] : { link: 0, start: 0, complete: 0, fail: 0 };
+  bucket[type] = (Number(bucket[type]) || 0) + 1;
+  m.installFlow.buckets[key] = bucket;
+  const oldest = now - 8 * 24 * 3600000;
+  Object.keys(m.installFlow.buckets).forEach((bucketKey) => {
+    if (Number(bucketKey) < oldest) delete m.installFlow.buckets[bucketKey];
+  });
+}
+
+function installFlowTotals(windowMs = MONITOR_INSTALL_WINDOW_MS, now = Date.now()) {
+  const m = ensureMonitoring();
+  const totals = { link: 0, start: 0, complete: 0, fail: 0 };
+  Object.entries(m.installFlow.buckets).forEach(([key, bucket]) => {
+    const at = Number(key);
+    if (!Number.isFinite(at) || at < now - windowMs || !isPlainObject(bucket)) return;
+    ["link", "start", "complete", "fail"].forEach((field) => {
+      totals[field] += Number(bucket[field]) || 0;
+    });
+  });
+  return totals;
+}
+
+function publicMonitoringIncident(row) {
+  if (!row) return null;
+  const started = Date.parse(row.startedAt || "");
+  const ended = Date.parse(row.endedAt || "");
+  return {
+    id: row.id || "",
+    key: row.key || "",
+    title: row.title || "Health incident",
+    cause: row.cause || "",
+    severity: row.severity || "error",
+    status: row.endedAt ? "resolved" : "open",
+    startedAt: row.startedAt || "",
+    endedAt: row.endedAt || "",
+    lastSeenAt: row.lastSeenAt || row.startedAt || "",
+    durationSeconds: Number.isFinite(started) ? Math.max(0, Math.floor(((Number.isFinite(ended) ? ended : Date.now()) - started) / 1000)) : 0
+  };
+}
+
+function adminTelegramChatIds() {
+  const ids = [];
+  db.users.filter((user) => user && user.role === "admin" && !user.suspended).forEach((user) => {
+    const link = db.telegramLinks.find((row) => row && row.userId === user.id && row.tgId);
+    if (link && !ids.includes(String(link.tgId))) ids.push(String(link.tgId));
+  });
+  return ids;
+}
+
+async function sendMonitoringAlert(title, text, meta = {}) {
+  const m = ensureMonitoring();
+  const stamp = nowISO();
+  const channels = [];
+  let skipped = "";
+  if (monitorMaintenanceActive()) {
+    skipped = "maintenance";
+  } else {
+    const chatIds = adminTelegramChatIds();
+    if (TELEGRAM_BOT_TOKEN && chatIds.length) {
+      let sentAny = false;
+      for (const chatId of chatIds) {
+        const sent = await telegramCall("sendMessage", {
+          chat_id: chatId,
+          text: `${title}\n\n${text}`.slice(0, 4096),
+          link_preview_options: { is_disabled: true }
+        }, MONITOR_ALERT_TELEGRAM_TIMEOUT_MS);
+        if (sent) sentAny = true;
+      }
+      if (sentAny) channels.push("telegram");
+    }
+    const hasAdminMail = db.users.some((user) => user && user.role === "admin" && !user.suspended && user.email);
+    if (mailConfigured() && hasAdminMail) {
+      emailAdminsAlert("", title, text);
+      channels.push("email");
+    }
+  }
+  const row = {
+    id: newId("alr"),
+    at: stamp,
+    kind: cleanText(meta.kind || "alert", 40),
+    key: cleanText(meta.key || "", 120),
+    title: cleanText(title, 160),
+    text: cleanText(text, 1000),
+    sent: channels.length > 0,
+    channels,
+    skipped
+  };
+  m.alerts.unshift(row);
+  if (m.alerts.length > 100) m.alerts.length = 100;
+  saveDB();
+  return row;
+}
+
+async function applyCheckIncident(key, title, result) {
+  const m = ensureMonitoring();
+  const stamp = nowISO();
+  const open = m.incidents.find((row) => row && row.key === key && !row.endedAt);
+  if (!result.ok) {
+    const cause = cleanText(result.cause || result.error || `${title} failed.`, 300);
+    if (!open) {
+      const row = {
+        id: newId("inc"),
+        key,
+        title: cleanText(result.title || title, 80),
+        cause,
+        severity: cleanText(result.severity || "error", 20),
+        startedAt: stamp,
+        lastSeenAt: stamp,
+        endedAt: "",
+        resolvedAt: ""
+      };
+      m.incidents.unshift(row);
+      if (m.incidents.length > 100) m.incidents.length = 100;
+      saveDB();
+      await sendMonitoringAlert(`TeleForge incident: ${row.title}`, `Started: ${row.startedAt}\nCause: ${row.cause}`, { kind: "incident-open", key });
+    } else {
+      open.lastSeenAt = stamp;
+      if (cause && cause !== open.cause) open.cause = cause;
+      saveDB();
+    }
+  } else if (open) {
+    open.endedAt = stamp;
+    open.resolvedAt = stamp;
+    open.lastSeenAt = stamp;
+    saveDB();
+    await sendMonitoringAlert(`TeleForge recovery: ${open.title}`, `Started: ${open.startedAt}\nEnded: ${stamp}\nCause: ${open.cause}`, { kind: "incident-resolved", key });
+  }
+}
+
+function ensureMonitorDay(m, now = Date.now()) {
+  const dayKey = new Date(now).toISOString().slice(0, 10);
+  const cutoff = new Date(now - 31 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  Object.keys(m.daily).forEach((key) => { if (key < cutoff) delete m.daily[key]; });
+  if (!isPlainObject(m.daily[dayKey])) m.daily[dayKey] = { checks: 0, up: 0, down: 0 };
+  return m.daily[dayKey];
+}
+
+function storeMonitorCheck(key, result) {
+  const m = ensureMonitoring();
+  const row = {
+    key,
+    label: MONITOR_CHECK_LABELS[key] || key,
+    ok: Boolean(result.ok),
+    status: result.status || (result.ok ? "ok" : "fail"),
+    checkedAt: nowISO(),
+    cause: cleanText(result.cause || "", 300),
+    skipped: Boolean(result.skipped),
+    details: isPlainObject(result.details) ? result.details : {}
+  };
+  m.checks[key] = row;
+  return row;
+}
+
+async function runHeartbeatCheck() {
+  const started = Date.now();
+  let result;
+  try {
+    const response = await fetch(`${monitorSelfBase()}/health`, {
+      headers: { "X-Teleforge-Monitor": "1" },
+      signal: AbortSignal.timeout(10000)
     });
     const data = await response.json().catch(() => null);
-    if (!response.ok || !data || data.ok !== true) {
-      return { ok: false, status: response.status, description: (data && data.description) || `Telegram answered with ${response.status}.` };
-    }
-    return { ok: true, result: data.result };
+    const ok = response.ok && Boolean(data && data.ok === true);
+    result = {
+      ok,
+      status: ok ? "ok" : "fail",
+      title: "Heartbeat check",
+      cause: ok ? "" : `The heartbeat returned HTTP ${response.status}${data && data.database && data.database.error ? `: ${data.database.error}` : "."}`,
+      details: {
+        statusCode: response.status,
+        version: data && data.version ? String(data.version) : "",
+        databaseOk: Boolean(data && data.database && data.database.ok),
+        durationMs: Date.now() - started
+      }
+    };
   } catch (error) {
-    return { ok: false, status: 0, description: error.message || "Could not reach Telegram." };
+    result = {
+      ok: false,
+      status: "fail",
+      title: "Heartbeat check",
+      cause: `The heartbeat did not answer: ${cleanText(error && error.message ? error.message : "network error", 160)}`,
+      details: { statusCode: 0, version: "", databaseOk: false, durationMs: Date.now() - started }
+    };
   }
+  const m = ensureMonitoring();
+  const day = ensureMonitorDay(m);
+  day.checks += 1;
+  if (result.ok) day.up += 1;
+  else day.down += 1;
+  storeMonitorCheck("heartbeat", result);
+  await applyCheckIncident("heartbeat", "Heartbeat check", result);
+  return result;
+}
+
+async function runResponseTimeCheck() {
+  const m = ensureMonitoring();
+  const now = Date.now();
+  const categories = {};
+  const problems = [];
+  for (const kind of ["home", "api", "miniapp"]) {
+    const stats = computeResponseStats(kind, now);
+    categories[kind] = stats;
+    const result = stats.status === "warn"
+      ? {
+          ok: false,
+          status: "warn",
+          title: `Slow ${stats.label}`,
+          cause: `${stats.label} average is ${stats.averageMs} ms, above the ${stats.limitMs} ms limit.`,
+          details: { averageMs: stats.averageMs, samples: stats.samples, slowCount: stats.slowCount, limitMs: stats.limitMs }
+        }
+      : { ok: true, status: stats.status === "waiting" ? "waiting" : "ok", title: `Slow ${stats.label}`, details: { averageMs: stats.averageMs, samples: stats.samples, slowCount: stats.slowCount, limitMs: stats.limitMs } };
+    if (!result.ok) problems.push(result.cause);
+    await applyCheckIncident(`response:${kind}`, `Slow ${stats.label}`, result);
+  }
+  m.response = { windowSeconds: Math.round(MONITOR_RESPONSE_WINDOW_MS / 1000), categories, updatedAt: nowISO() };
+  const anySamples = Object.values(categories).some((item) => item.samples > 0);
+  const result = {
+    ok: problems.length === 0,
+    status: problems.length ? "warn" : anySamples ? "ok" : "waiting",
+    title: "Response times",
+    cause: problems.join(" "),
+    details: { categories, windowSeconds: Math.round(MONITOR_RESPONSE_WINDOW_MS / 1000) }
+  };
+  storeMonitorCheck("responseTimes", result);
+  return result;
+}
+
+async function runTelegramLinkCheck() {
+  const status = await readTelegramStatus(true, true);
+  let result;
+  if (!status.tokenSet) {
+    result = {
+      ok: true,
+      status: "waiting",
+      skipped: true,
+      title: "Telegram link",
+      cause: "Telegram bot is off on this server.",
+      details: { tokenSet: false, handler: status.handler || "off", apiStatus: "not_checked", pending: 0, lastError: "" }
+    };
+  } else {
+    const handler = status.handler || "off";
+    const api = status.api || {};
+    const hook = status.webhook || {};
+    const polling = status.polling || {};
+    const problems = [];
+    if (api.status !== "reachable") problems.push(api.error || `Telegram Bot API is ${api.status || "not reachable"}.`);
+    if (handler === "webhook") {
+      if (["missing", "mismatch", "error", "unknown"].includes(hook.status)) problems.push(hook.lastError || `The webhook state is ${hook.status}.`);
+      else if (hook.lastError) problems.push(hook.lastError);
+      if (Number(hook.pending) >= MONITOR_TELEGRAM_PENDING_LIMIT) problems.push(`${Number(hook.pending)} updates are waiting for the webhook.`);
+    } else if (handler === "polling") {
+      if (polling.lastError) problems.push(polling.lastError);
+    } else if (handler === "no-url") {
+      problems.push("No webhook URL is configured.");
+    }
+    result = {
+      ok: problems.length === 0,
+      status: problems.length ? "fail" : "ok",
+      title: "Telegram link",
+      cause: problems.join(" "),
+      details: {
+        tokenSet: true,
+        handler,
+        apiStatus: api.status || "unknown",
+        apiLatencyMs: typeof api.latencyMs === "number" ? api.latencyMs : null,
+        pending: Number(hook.pending) || 0,
+        lastError: cleanText(hook.lastError || api.error || "", 200),
+        pollingError: cleanText(polling.lastError || "", 200)
+      }
+    };
+  }
+  storeMonitorCheck("telegramLink", result);
+  await applyCheckIncident("telegramLink", "Telegram link", result);
+  return result;
+}
+
+async function runDatabaseCheck() {
+  const started = Date.now();
+  let readOk = false;
+  let writeOk = false;
+  let error = "";
+  try {
+    const text = fs.readFileSync(DB_FILE, "utf8");
+    const parsed = JSON.parse(text);
+    readOk = isPlainObject(parsed) && Array.isArray(parsed.users);
+    if (!readOk) error = "The database file is not valid.";
+  } catch (readError) {
+    error = readError && readError.code === "ENOENT" ? "The database file is missing." : "The database file could not be read.";
+  }
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const probe = path.join(DATA_DIR, `.monitor-write-${process.pid}.tmp`);
+    fs.writeFileSync(probe, String(Date.now()), { mode: 0o600 });
+    fs.unlinkSync(probe);
+    writeOk = true;
+  } catch (writeError) {
+    if (!error) error = "The data folder is not writable.";
+  }
+  const state = databaseState();
+  const problems = [];
+  if (!readOk) problems.push(error || "The database read test failed.");
+  if (!writeOk) problems.push("The database write test failed.");
+  if (state.backupStale) problems.push(state.lastBackupAt ? "The newest database backup is older than the current database." : "No database backup exists yet.");
+  const result = {
+    ok: problems.length === 0,
+    status: problems.length ? "fail" : "ok",
+    title: "Database",
+    cause: problems.join(" "),
+    details: {
+      readOk,
+      writeOk,
+      sizeBytes: state.sizeBytes,
+      lastBackupAt: state.lastBackupAt,
+      backupAgeSeconds: state.backupAgeSeconds,
+      backupStale: state.backupStale,
+      backups: state.backups,
+      durationMs: Date.now() - started
+    }
+  };
+  storeMonitorCheck("database", result);
+  await applyCheckIncident("database", "Database", result);
+  return result;
+}
+
+async function runInstallFlowCheck() {
+  const totals = installFlowTotals();
+  const problems = [];
+  if (totals.fail >= MONITOR_INSTALL_FAIL_LIMIT) problems.push(`${totals.fail} install steps failed in the last ${Math.round(MONITOR_INSTALL_WINDOW_MS / 60000)} minutes.`);
+  if (totals.link >= MONITOR_INSTALL_MIN && totals.start === 0) problems.push(`${totals.link} install links were made, but no bot start arrived.`);
+  if (totals.start >= MONITOR_INSTALL_MIN && totals.complete === 0) problems.push(`${totals.start} bot starts arrived, but no install completed.`);
+  const waiting = totals.link + totals.start + totals.complete + totals.fail === 0;
+  const result = {
+    ok: problems.length === 0,
+    status: problems.length ? "fail" : waiting ? "waiting" : "ok",
+    title: "Install flow",
+    cause: problems.join(" "),
+    details: {
+      ...totals,
+      windowMinutes: Math.round(MONITOR_INSTALL_WINDOW_MS / 60000),
+      minPerStep: MONITOR_INSTALL_MIN,
+      failLimit: MONITOR_INSTALL_FAIL_LIMIT
+    }
+  };
+  storeMonitorCheck("installFlow", result);
+  await applyCheckIncident("installFlow", "Install flow", result);
+  return result;
+}
+
+async function runScriptedUserTest() {
+  const started = Date.now();
+  const steps = [];
+  const selfBase = monitorSelfBase();
+  const headers = { "X-Teleforge-Monitor": "1", "User-Agent": "TelegramBot TeleForge monitor" };
+  let listing = null;
+  try {
+    const response = await fetch(`${selfBase}/`, { headers, signal: AbortSignal.timeout(10000) });
+    const html = await response.text();
+    const ok = response.ok && html.includes('id="detailView"');
+    steps.push({ name: "openMiniApp", label: "Open the Mini App", ok, error: ok ? "" : `The home page returned HTTP ${response.status}.` });
+    if (!ok) throw new Error(steps[0].error);
+
+    const listResponse = await fetch(`${selfBase}/api/extensions`, { headers, signal: AbortSignal.timeout(10000) });
+    const listData = await listResponse.json().catch(() => null);
+    const extensions = listData && Array.isArray(listData.extensions) ? listData.extensions : [];
+    listing = extensions.find((item) => item && item.id && (Array.isArray(item.worksIn) && (item.worksIn.includes("Chats") || item.worksIn.length === 0))) || extensions.find((item) => item && item.id) || null;
+    if (!listResponse.ok || !listing) {
+      const okNoListing = Boolean(listResponse.ok && listData);
+      steps.push({ name: "viewListing", label: "View a listing", ok: okNoListing, skipped: true, error: okNoListing ? "" : `The listing list returned HTTP ${listResponse.status}.` });
+      if (!okNoListing) throw new Error(steps[1].error);
+      const skipped = { ok: true, status: "waiting", skipped: true, title: "Scripted user test", cause: "No live listing is available to test.", details: { steps } };
+      storeMonitorCheck("scripted", skipped);
+      await applyCheckIncident("scripted", "Scripted user test", skipped);
+      return skipped;
+    }
+    const viewResponse = await fetch(`${selfBase}/api/extensions/${encodeURIComponent(listing.id)}/install`, { headers, signal: AbortSignal.timeout(10000) });
+    const viewData = await viewResponse.json().catch(() => null);
+    const viewOk = viewResponse.ok && Boolean(viewData && viewData.ok !== false && viewData.name);
+    steps.push({ name: "viewListing", label: "View a listing", ok: viewOk, error: viewOk ? "" : `The listing page returned HTTP ${viewResponse.status}.` });
+    if (!viewOk) throw new Error(steps[1].error);
+
+    const probeId = "usr_monitor_probe";
+    db.users = (Array.isArray(db.users) ? db.users : []).filter((user) => !user || user.id !== probeId);
+    db.sessions = (Array.isArray(db.sessions) ? db.sessions : []).filter((session) => !session || session.userId !== probeId);
+    db.installSessions = (Array.isArray(db.installSessions) ? db.installSessions : []).filter((session) => !session || session.userId !== probeId);
+    const token = crypto.randomBytes(32).toString("base64url");
+    const csrf = crypto.randomBytes(24).toString("base64url");
+    const stamp = nowISO();
+    db.users.push({
+      id: probeId,
+      name: "Monitor Probe",
+      email: "monitor-probe@localhost.invalid",
+      role: "user",
+      emailVerifiedAt: stamp,
+      createdAt: stamp
+    });
+    db.sessions.push({
+      id: newId("ses"),
+      tokenHash: sha256(token),
+      userId: probeId,
+      createdAt: stamp,
+      lastSeenAt: stamp,
+      expiresAt: Date.now() + 60000,
+      device: "Monitor",
+      csrfToken: csrf
+    });
+    let linkOk = false;
+    let linkError = "";
+    try {
+      const linkResponse = await fetch(`${selfBase}/api/extensions/${encodeURIComponent(listing.id)}/install/link`, {
+        method: "POST",
+        headers: {
+          ...headers,
+          Cookie: `ts_session=${token}`,
+          "X-CSRF-Token": csrf,
+          "X-Requested-With": "telestore",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ context: "private", optionalPermissions: [] }),
+        signal: AbortSignal.timeout(10000)
+      });
+      const linkData = await linkResponse.json().catch(() => null);
+      linkOk = linkResponse.ok && Boolean(linkData && linkData.links && typeof linkData.links.private === "string" && /^https:\/\/t\.me\//.test(linkData.links.private));
+      linkError = linkOk ? "" : (linkData && linkData.error) || `The install link returned HTTP ${linkResponse.status}.`;
+    } catch (linkFailure) {
+      linkError = cleanText(linkFailure && linkFailure.message ? linkFailure.message : "The install link request failed.", 160);
+    } finally {
+      db.users = db.users.filter((user) => !user || user.id !== probeId);
+      db.sessions = db.sessions.filter((session) => !session || session.userId !== probeId);
+      db.installSessions = db.installSessions.filter((session) => !session || session.userId !== probeId);
+      saveDB();
+    }
+    steps.push({ name: "makeInstallLink", label: "Make an install link", ok: linkOk, error: linkError });
+  } catch (error) {
+    const failedStep = steps.find((step) => !step.ok);
+    if (failedStep && failedStep.name === "openMiniApp") {
+      steps.push({ name: "viewListing", label: "View a listing", ok: false, skipped: true, error: "Skipped after the Mini App failed to open." });
+      steps.push({ name: "makeInstallLink", label: "Make an install link", ok: false, skipped: true, error: "Skipped after the Mini App failed to open." });
+    } else if (failedStep && failedStep.name === "viewListing") {
+      steps.push({ name: "makeInstallLink", label: "Make an install link", ok: false, skipped: true, error: "Skipped after the listing failed to load." });
+    }
+  }
+  const failed = steps.find((step) => !step.ok);
+  const result = {
+    ok: !failed,
+    status: failed ? "fail" : "ok",
+    title: "Scripted user test",
+    cause: failed ? `${failed.label} failed. ${failed.error || ""}`.trim() : "",
+    details: { steps, listingId: listing ? listing.id : "", durationMs: Date.now() - started }
+  };
+  storeMonitorCheck("scripted", result);
+  await applyCheckIncident("scripted", "Scripted user test", result);
+  return result;
+}
+
+function tlsCertificateState(host) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const socket = tls.connect({ host, servername: host, port: 443, timeout: 8000 }, () => {
+      try {
+        const cert = socket.getPeerCertificate();
+        const validTo = cert && cert.valid_to ? new Date(cert.valid_to) : null;
+        if (!validTo || Number.isNaN(validTo.getTime())) {
+          socket.end();
+          finish({ ok: false, error: "The certificate has no expiry date.", validTo: "", daysLeft: null });
+          return;
+        }
+        const daysLeft = Math.ceil((validTo.getTime() - Date.now()) / 86400000);
+        socket.end();
+        finish({ ok: true, validTo: validTo.toISOString(), daysLeft, error: "" });
+      } catch (error) {
+        socket.destroy();
+        finish({ ok: false, error: cleanText(error && error.message ? error.message : "Certificate check failed.", 160), validTo: "", daysLeft: null });
+      }
+    });
+    socket.once("timeout", () => {
+      socket.destroy();
+      finish({ ok: false, error: "The TLS certificate check timed out.", validTo: "", daysLeft: null });
+    });
+    socket.once("error", (error) => {
+      finish({ ok: false, error: cleanText(error && error.message ? error.message : "The TLS certificate check failed.", 160), validTo: "", daysLeft: null });
+    });
+  });
+}
+
+async function domainExpiryState(host) {
+  if (!/^[A-Za-z0-9.-]+$/.test(host) || /^\d+(\.\d+){3}$/.test(host)) {
+    return { checked: false, error: "Domain expiry does not apply to this host.", expiresAt: "", daysLeft: null };
+  }
+  try {
+    const response = await fetch(`https://rdap.org/domain/${encodeURIComponent(host)}`, {
+      headers: { Accept: "application/rdap+json" },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!response.ok) return { checked: false, error: `RDAP answered with HTTP ${response.status}.`, expiresAt: "", daysLeft: null };
+    const data = await response.json().catch(() => null);
+    const events = data && Array.isArray(data.events) ? data.events : [];
+    const event = events.find((item) => item && item.eventAction === "expiration" && item.eventDate);
+    if (!event) return { checked: false, error: "RDAP did not list an expiry date.", expiresAt: "", daysLeft: null };
+    const expiresAt = Date.parse(event.eventDate);
+    if (!Number.isFinite(expiresAt)) return { checked: false, error: "RDAP returned an invalid expiry date.", expiresAt: "", daysLeft: null };
+    return { checked: true, error: "", expiresAt: new Date(expiresAt).toISOString(), daysLeft: Math.ceil((expiresAt - Date.now()) / 86400000) };
+  } catch (error) {
+    return { checked: false, error: cleanText(error && error.message ? error.message : "The domain expiry check failed.", 160), expiresAt: "", daysLeft: null };
+  }
+}
+
+async function runCertificateDomainCheck() {
+  const target = String(PUBLIC_URL || "").replace(/\/+$/, "");
+  if (!/^https:\/\//i.test(target)) {
+    const result = {
+      ok: true,
+      status: "waiting",
+      skipped: true,
+      title: "Certificate and domain",
+      cause: "Set PUBLIC_URL to an https address to watch the certificate and domain.",
+      details: { host: "", cert: null, domain: null }
+    };
+    storeMonitorCheck("certificate", result);
+    await applyCheckIncident("certificate", "Certificate and domain", result);
+    return result;
+  }
+  let host = "";
+  try { host = new URL(target).hostname; } catch (error) { host = ""; }
+  if (!host || host === "localhost" || host === "::1" || /^127\./.test(host)) {
+    const result = {
+      ok: true,
+      status: "waiting",
+      skipped: true,
+      title: "Certificate and domain",
+      cause: "Certificate and domain checks need a public https host.",
+      details: { host, cert: null, domain: null }
+    };
+    storeMonitorCheck("certificate", result);
+    await applyCheckIncident("certificate", "Certificate and domain", result);
+    return result;
+  }
+  const cert = await tlsCertificateState(host);
+  const domainHost = host.replace(/^www\./i, "");
+  const domain = await domainExpiryState(domainHost);
+  const problems = [];
+  if (!cert.ok) problems.push(cert.error || "The TLS certificate check failed.");
+  else if (typeof cert.daysLeft === "number" && cert.daysLeft <= MONITOR_CERT_DAYS) problems.push(`The TLS certificate expires in ${cert.daysLeft} day${cert.daysLeft === 1 ? "" : "s"}.`);
+  if (domain.checked && typeof domain.daysLeft === "number" && domain.daysLeft <= MONITOR_CERT_DAYS) problems.push(`The domain expires in ${domain.daysLeft} day${domain.daysLeft === 1 ? "" : "s"}.`);
+  const result = {
+    ok: problems.length === 0,
+    status: problems.length ? "fail" : "ok",
+    title: "Certificate and domain",
+    cause: problems.join(" "),
+    details: { host, cert, domain }
+  };
+  storeMonitorCheck("certificate", result);
+  await applyCheckIncident("certificate", "Certificate and domain", result);
+  return result;
+}
+
+function refreshErrorsCheck(m, now = Date.now()) {
+  const recent = m.errors.filter((row) => row && now - Date.parse(row.lastAt || "") < MONITOR_ERROR_WINDOW_MS);
+  m.checks.errors = {
+    key: "errors",
+    label: MONITOR_CHECK_LABELS.errors,
+    ok: recent.length === 0,
+    status: recent.length === 0 ? "ok" : "warn",
+    checkedAt: nowISO(),
+    cause: recent.length ? `${recent.length} error type${recent.length === 1 ? "" : "s"} appeared in the last 5 minutes.` : "",
+    skipped: false,
+    details: { recentTypes: recent.length, groups: m.errors.length }
+  };
+}
+
+function captureServerError(error, meta = {}) {
+  const m = ensureMonitoring();
+  const now = Date.now();
+  const stamp = new Date(now).toISOString();
+  const status = Number(meta.status) || Number(error && error.status) || 500;
+  const name = cleanText((error && error.name) || "Error", 40);
+  const code = cleanText((error && error.code) || "", 40);
+  const rawMessage = cleanText((error && error.message) || String(error || ""), 240);
+  const normalized = rawMessage.replace(/[0-9a-f]{8,}/gi, "<id>").replace(/\d+/g, "<n>").slice(0, 120);
+  const contextName = cleanText(meta.context || "server", 40);
+  const key = `${contextName}|${status}|${name}|${code}|${normalized}`;
+  let row = m.errors.find((item) => item && item.key === key);
+  const isNew = !row;
+  if (isNew) {
+    row = {
+      key,
+      type: `${name} (${status})${code ? ` ${code}` : ""}`,
+      context: contextName,
+      status,
+      message: rawMessage.slice(0, 160),
+      count: 0,
+      windowCount: 0,
+      windowStart: stamp,
+      firstAt: stamp,
+      lastAt: stamp,
+      lastAlertAt: "",
+      lastAlertedCount: 0
+    };
+    m.errors.unshift(row);
+    if (m.errors.length > 50) m.errors.length = 50;
+  }
+  if (!row.windowStart || now - Date.parse(row.windowStart) > MONITOR_ERROR_WINDOW_MS) {
+    row.windowStart = stamp;
+    row.windowCount = 0;
+  }
+  row.count += 1;
+  row.windowCount += 1;
+  row.lastAt = stamp;
+  row.lastMessage = rawMessage;
+  row.lastStatus = status;
+  row.context = contextName;
+  const coolDownPassed = !row.lastAlertAt || now - Date.parse(row.lastAlertAt) >= MONITOR_ERROR_COOLDOWN_MS;
+  const jumpAlert = row.windowCount === MONITOR_ERROR_JUMP || (row.windowCount > MONITOR_ERROR_JUMP && row.windowCount % MONITOR_ERROR_JUMP === 0 && coolDownPassed);
+  const shouldAlert = isNew || jumpAlert;
+  if (shouldAlert) {
+    row.lastAlertAt = stamp;
+    row.lastAlertedCount = row.count;
+  }
+  refreshErrorsCheck(m, now);
+  saveDB();
+  if (shouldAlert) {
+    sendMonitoringAlert("TeleForge server error", `Type: ${row.type}\nContext: ${row.context}\nCount: ${row.count} (${row.windowCount} in the last 5 minutes)\nMessage: ${row.lastMessage}`, { kind: "error", key }).catch(() => {});
+  }
+  return row;
+}
+
+function buildWeeklyReport(now = Date.now()) {
+  const m = ensureMonitoring();
+  const start = now - MONITOR_WEEK_MS;
+  let up = 0;
+  let down = 0;
+  Object.entries(m.daily).forEach(([date, row]) => {
+    const dayAt = Date.parse(`${date}T00:00:00.000Z`);
+    if (!Number.isFinite(dayAt) || dayAt < start - 24 * 60 * 60 * 1000 || !isPlainObject(row)) return;
+    up += Number(row.up) || 0;
+    down += Number(row.down) || 0;
+  });
+  const incidents = m.incidents.filter((row) => row && Date.parse(row.startedAt || "") >= start);
+  const slowPeriods = incidents.filter((row) => String(row.key || "").startsWith("response:"));
+  const totals = installFlowTotals(MONITOR_WEEK_MS, now);
+  const totalChecks = up + down;
+  return {
+    generatedAt: nowISO(),
+    periodStart: new Date(start).toISOString(),
+    periodEnd: new Date(now).toISOString(),
+    uptimePercent: totalChecks ? Math.round((up / totalChecks) * 1000) / 10 : null,
+    upChecks: up,
+    downChecks: down,
+    totalChecks,
+    incidents: incidents.length,
+    openIncidents: m.incidents.filter((row) => row && !row.endedAt).length,
+    slowPeriods: slowPeriods.length,
+    installFlow: totals,
+    responseTimes: responseAdminSnapshot(m).categories
+  };
+}
+
+function weeklyReportText(report) {
+  const lines = [
+    `Period: ${report.periodStart.slice(0, 10)} to ${report.periodEnd.slice(0, 10)}`,
+    `Uptime: ${report.uptimePercent === null ? "no heartbeat samples" : `${report.uptimePercent}%`} (${report.upChecks} up, ${report.downChecks} down)`,
+    `Slow periods: ${report.slowPeriods}`,
+    `Incidents: ${report.incidents} (${report.openIncidents} open)`,
+    `Install flow: ${report.installFlow.link} links, ${report.installFlow.start} starts, ${report.installFlow.complete} completed, ${report.installFlow.fail} failed`
+  ];
+  const times = Object.values(report.responseTimes || {});
+  if (times.length) {
+    lines.push(`Response averages: ${times.map((item) => `${item.label} ${item.averageMs === null || typeof item.averageMs === "undefined" ? "no data" : `${item.averageMs} ms`}`).join(", ")}`);
+  }
+  return lines.join("\n");
+}
+
+async function maybeSendWeeklyReport(now = Date.now(), force = false) {
+  const m = ensureMonitoring();
+  const base = Date.parse(m.weekly.baseAt || "") || now;
+  const last = Date.parse(m.weekly.lastSentAt || "") || base;
+  if (!force && now - last < MONITOR_WEEK_MS) return null;
+  const report = buildWeeklyReport(now);
+  await sendMonitoringAlert("TeleForge weekly health summary", weeklyReportText(report), { kind: "weekly", key: "weekly" });
+  m.weekly.lastSentAt = nowISO();
+  m.weekly.lastReport = report;
+  saveDB();
+  return report;
+}
+
+function monitoringAdminView() {
+  const m = ensureMonitoring();
+  const now = Date.now();
+  refreshErrorsCheck(m, now);
+  const checkKeys = ["heartbeat", "responseTimes", "telegramLink", "database", "installFlow", "scripted", "certificate", "errors"];
+  const checks = checkKeys.map((key) => {
+    const row = isPlainObject(m.checks[key]) ? m.checks[key] : {};
+    return {
+      key,
+      label: row.label || MONITOR_CHECK_LABELS[key] || key,
+      ok: typeof row.ok === "boolean" ? row.ok : null,
+      status: row.status || "waiting",
+      checkedAt: row.checkedAt || "",
+      cause: row.cause || "",
+      skipped: Boolean(row.skipped),
+      details: isPlainObject(row.details) ? row.details : {}
+    };
+  });
+  const openIncidents = m.incidents.filter((row) => row && !row.endedAt);
+  const warnings = checks.filter((row) => row.status === "warn" || row.status === "fail").length;
+  const checkedCount = checks.filter((row) => row.key !== "errors" && row.checkedAt).length;
+  const overallStatus = openIncidents.length ? "issue" : warnings ? "warn" : checkedCount ? "ok" : "waiting";
+  const overallLabel = overallStatus === "issue" ? "Incident open" : overallStatus === "warn" ? "Needs attention" : overallStatus === "waiting" ? "No checks run yet" : "All checks clear";
+  const installCheck = checks.find((row) => row.key === "installFlow") || { details: {} };
+  return {
+    generatedAt: nowISO(),
+    app: {
+      version: APP_VERSION,
+      startedAt: SERVER_STARTED_AT,
+      uptimeSeconds: Math.max(0, Math.floor(process.uptime())),
+      database: databaseState()
+    },
+    overall: { status: overallStatus, label: overallLabel, openIncidents: openIncidents.length, warnings },
+    checks,
+    responseTimes: responseAdminSnapshot(m),
+    slowRequests: m.slowRequests.slice(0, 50),
+    errors: m.errors.slice(0, 50),
+    incidents: m.incidents.slice(0, 50).map(publicMonitoringIncident),
+    installFlow: { ...installCheck.details, lastAlertAt: m.installFlow.lastAlertAt },
+    maintenance: {
+      active: monitorMaintenanceActive(now),
+      until: m.maintenance.until || "",
+      reason: m.maintenance.reason || "",
+      setAt: m.maintenance.setAt || "",
+      setBy: m.maintenance.setBy || ""
+    },
+    weekly: {
+      lastSentAt: m.weekly.lastSentAt || "",
+      lastReport: m.weekly.lastReport || null,
+      nextDueAt: m.weekly.lastSentAt ? new Date(Date.parse(m.weekly.lastSentAt) + MONITOR_WEEK_MS).toISOString() : new Date((Date.parse(m.weekly.baseAt || "") || now) + MONITOR_WEEK_MS).toISOString()
+    },
+    alerts: m.alerts.slice(0, 20),
+    schedule: {
+      tickSeconds: Math.round(MONITOR_TICK_MS / 1000),
+      databaseSeconds: Math.round(MONITOR_DB_INTERVAL_MS / 1000),
+      scriptedSeconds: Math.round(MONITOR_SCRIPTED_INTERVAL_MS / 1000),
+      certificateSeconds: Math.round(MONITOR_CERT_INTERVAL_MS / 1000),
+      responseWindowSeconds: Math.round(MONITOR_RESPONSE_WINDOW_MS / 1000),
+      weeklyDays: 7
+    },
+    lastRunAt: m.lastRunAt || ""
+  };
+}
+
+async function runMonitoringTick(options = {}) {
+  if (monitorTickPromise) return monitorTickPromise;
+  const force = options.force === true;
+  const requested = Array.isArray(options.kinds) ? options.kinds.filter((key) => Object.prototype.hasOwnProperty.call(MONITOR_CHECK_LABELS, key) || key === "weekly") : null;
+  const selected = requested && requested.length ? new Set(requested) : null;
+  const runKey = (key, interval, always = false) => {
+    if (selected) return selected.has(key);
+    if (force) return true;
+    const m = ensureMonitoring();
+    const last = Date.parse(m.lastRuns[key] || "") || 0;
+    return always || Date.now() - last >= interval;
+  };
+  monitorTickPromise = (async () => {
+    const m = ensureMonitoring();
+    const now = Date.now();
+    refreshErrorsCheck(m, now);
+    const safely = async (key, fn) => {
+      try {
+        await fn();
+      } catch (error) {
+        console.warn(`Monitor check ${key} failed:`, error && error.message ? error.message : error);
+        storeMonitorCheck(key, { ok: false, status: "fail", title: MONITOR_CHECK_LABELS[key] || key, cause: "The check could not run." });
+      }
+      m.lastRuns[key] = nowISO();
+    };
+    if (runKey("heartbeat", 0, true)) await safely("heartbeat", runHeartbeatCheck);
+    if (runKey("responseTimes", 0, true)) await safely("responseTimes", runResponseTimeCheck);
+    if (runKey("telegramLink", 0, true)) await safely("telegramLink", runTelegramLinkCheck);
+    if (runKey("installFlow", 0, true)) await safely("installFlow", runInstallFlowCheck);
+    if (runKey("database", MONITOR_DB_INTERVAL_MS)) await safely("database", runDatabaseCheck);
+    if (runKey("scripted", MONITOR_SCRIPTED_INTERVAL_MS)) await safely("scripted", runScriptedUserTest);
+    if (runKey("certificate", MONITOR_CERT_INTERVAL_MS)) await safely("certificate", runCertificateDomainCheck);
+    if (selected && selected.has("weekly")) await maybeSendWeeklyReport(now, true);
+    else if (force && !selected) {
+      /* A manual full check does not send a weekly report early. */
+    } else {
+      await maybeSendWeeklyReport(now, false);
+    }
+    m.lastRunAt = nowISO();
+    saveDB();
+    return monitoringAdminView();
+  })();
+  try {
+    return await monitorTickPromise;
+  } finally {
+    monitorTickPromise = null;
+  }
+}
+
+function startMonitoring() {
+  if (!MONITOR_ENABLED || monitorTimer) return;
+  const m = ensureMonitoring();
+  saveDB();
+  monitorTimer = setInterval(() => {
+    runMonitoringTick().catch((error) => console.warn("Monitoring tick failed:", error && error.message ? error.message : error));
+  }, MONITOR_TICK_MS);
+  if (typeof monitorTimer.unref === "function") monitorTimer.unref();
+  return m;
 }
 
 function reply(chatId, text) {
   return telegramCall("sendMessage", { chat_id: chatId, text, link_preview_options: { is_disabled: true } });
 }
 
+function replyKeyboard(chatId, text, replyMarkup) {
+  return telegramCall("sendMessage", { chat_id: chatId, text, link_preview_options: { is_disabled: true }, reply_markup: replyMarkup });
+}
+
 function telegramGreeting(tg) {
   return tg.name || tg.username ? `Hi ${tg.name || tg.username}!` : "Hi!";
+}
+
+/* Start a guided install from a one-tap link. The Telegram account links to the TeleForge account that made the link. */
+async function handleBotInstallStart(message, tg, parsed) {
+  const chat = message.chat || {};
+  const from = message.from || {};
+  const session = installSessionByCode(parsed.extId, parsed.installCode);
+  if (!session) {
+    recordInstallFlowEvent("fail");
+    await reply(chat.id, [
+      "This install link expired or was already used.",
+      "Open TeleForge, sign in, and press Add to Telegram to make a new one.",
+      ...(PUBLIC_URL ? ["", `Open TeleForge: ${PUBLIC_URL}/`] : [])
+    ].join("\n"));
+    return;
+  }
+  const name = extensionName(parsed.extId);
+  const owner = db.users.find((item) => item.id === session.userId && !item.suspended);
+  if (!name || !owner) {
+    recordInstallFlowEvent("fail");
+    await reply(chat.id, "This listing is not in the store now. Open TeleForge to pick another.");
+    return;
+  }
+  recordInstallFlowEvent("start");
+  let link = telegramLinkFor(tg.id);
+  if (link && link.userId !== owner.id) {
+    recordInstallFlowEvent("fail");
+    await reply(chat.id, "This Telegram account is linked to another TeleForge account. Open the link from the account you want to use.");
+    return;
+  }
+  const actualContext = chat.type === "private" ? "private" : chat.type === "channel" ? "channel" : "group";
+  if (session.context !== actualContext) {
+    recordInstallFlowEvent("fail");
+    const where = session.context === "channel" ? "channel" : session.context === "group" ? "group" : "private chat";
+    await reply(chat.id, `This install link is for a ${where}. Make a new link in TeleForge and choose ${where}.`);
+    return;
+  }
+  const compatible = installCompatibility(parsed.extId, {}, actualContext);
+  if (!compatible.supported) {
+    recordInstallFlowEvent("fail");
+    const where = actualContext === "group" ? "groups" : actualContext === "channel" ? "channels" : "private chats";
+    await reply(chat.id, `${name} works in ${compatible.worksIn.join(", ")}, not ${where}. Make a new link in TeleForge and choose a supported chat.`);
+    return;
+  }
+  if (actualContext !== "private") {
+    const member = await telegramCall("getChatMember", { chat_id: chat.id, user_id: from.id });
+    const status = member && member.status;
+    if (status !== "creator" && status !== "administrator") {
+      recordInstallFlowEvent("fail");
+      await reply(chat.id, "Only a group admin can add this tool here. Ask an admin to open the link, or install it in a private chat.");
+      return;
+    }
+    if (!link) {
+      recordInstallFlowEvent("fail");
+      await reply(chat.id, "This Telegram account is not linked to the TeleForge account that made this link. Open TeleForge, connect Telegram in My extensions, then make a new install link.");
+      return;
+    }
+  }
+  if (!link) link = linkTelegram(tg, owner);
+  session.tgId = tg.id;
+  session.username = tg.username || "";
+  session.chatId = String(chat.id);
+  session.chatTitle = cleanText(chat.title || "", 80);
+  session.status = "permissions";
+  session.updatedAt = nowISO();
+  saveDB();
+  const config = installConfigFor(parsed.extId);
+  const selected = new Set(Array.isArray(session.allowedOptional) ? session.allowedOptional : []);
+  const permissionLines = config.permissions.map((permission) => {
+    const contextRequired = permission.id === "groups" && actualContext !== "private";
+    const note = permission.required || contextRequired ? "required" : selected.has(permission.id) ? "optional, selected" : "optional, not selected";
+    return `• ${permission.label} (${note})`;
+  });
+  const keyboard = {
+    inline_keyboard: [
+      [{ text: "Install with selected permissions", callback_data: `ins|${session.id}|all` }],
+      [{ text: "Required only", callback_data: `ins|${session.id}|required` }],
+      [{ text: "Cancel", callback_data: `ins|${session.id}|cancel` }]
+    ]
+  };
+  await replyKeyboard(chat.id, [
+    `${telegramGreeting(tg)} Ready to install ${name} v${config.version} in ${actualContext === "private" ? "this chat" : actualContext === "channel" ? "this channel" : "this group"}.`,
+    "",
+    "This tool asks for:",
+    ...permissionLines,
+    "",
+    "Your choice stays on TeleForge until you press Start on this link. Pick what to allow below, or cancel."
+  ].join("\n"), keyboard);
+}
+
+/* Handle the per-permission buttons from the install preview. */
+async function handleBotCallback(query) {
+  const match = /^ins\|(ireq_[A-Za-z0-9_-]{6,40})\|(all|required|cancel)$/.exec(String(query.data || ""));
+  if (!match) return;
+  const chat = (query.message && query.message.chat) || {};
+  const from = query.from || {};
+  const answer = (text) => telegramCall("answerCallbackQuery", { callback_query_id: query.id, text: String(text).slice(0, 180) });
+  const session = db.installSessions.find((row) => row && row.id === match[1] && Date.parse(row.expiresAt) > Date.now());
+  if (!session) {
+    await answer("This install link expired. Make a new one in TeleForge.");
+    return;
+  }
+  if (String(chat.id || "") !== String(session.chatId || "") || String(from.id || "") !== String(session.tgId || "")) {
+    await answer("This install request belongs to another chat or user.");
+    return;
+  }
+  const chatId = String(chat.id || session.chatId || "");
+  if (match[2] === "cancel") {
+    db.installSessions = db.installSessions.filter((row) => row !== session);
+    saveDB();
+    await answer("Install cancelled.");
+    await reply(chatId, "Install cancelled. Nothing was added.");
+    return;
+  }
+  const user = db.users.find((item) => item.id === session.userId && !item.suspended);
+  if (!user) {
+    await answer("This TeleForge account is not active now.");
+    return;
+  }
+  const config = installConfigFor(session.extId);
+  const selected = Array.isArray(session.allowedOptional) ? session.allowedOptional : config.permissions.filter((item) => !item.required).map((item) => item.id);
+  const optionalPermissions = match[2] === "required" ? [] : selected.slice();
+  if (session.context !== "private" && config.permissions.some((item) => item.id === "groups") && !optionalPermissions.includes("groups")) {
+    optionalPermissions.push("groups");
+  }
+  let result;
+  try {
+    result = createInstallRecord(user, session.extId, {
+      context: session.context,
+      chatId,
+      chatTitle: session.chatTitle || cleanText(chat.title || "", 80),
+      tgId: session.tgId,
+      optionalPermissions,
+      source: "telegram"
+    });
+  } catch (error) {
+    recordInstallFlowEvent("fail");
+    await answer(error.message || "Could not install this tool.");
+    return;
+  }
+  db.installSessions = db.installSessions.filter((row) => row !== session);
+  saveDB();
+  const install = result.install;
+  const name = extensionName(session.extId) || install.extName || "This tool";
+  await answer(result.created ? `Installed ${name}.` : `${name} is already installed here.`);
+  if (!result.created) {
+    await reply(chatId, `${name} is already installed here (v${install.version}). Use the install center in TeleForge to change or remove it.`);
+    return;
+  }
+  recordInstallFlowEvent("complete");
+  const granted = install.permissions.filter((item) => item.granted).map((item) => item.label);
+  const where = session.context === "private" ? "this chat" : session.context === "channel" ? "this channel" : "this group";
+  const lines = [
+    `Installed ${name} v${install.version} in ${where}.`,
+    "",
+    `Allowed: ${granted.join(", ") || "No extra permissions"}.`,
+    `Bundle: ${install.bundle.map((item) => item.label).join(", ") || "Standard setup"}.`,
+    `Setup saved: menu "${(install.setup && install.setup.menuLabel) || name}", ${(Array.isArray(install.commands) ? install.commands.length : 0)} command(s), delivery ${(install.setup && install.setup.delivery) || "chat"}.`,
+    ...(PUBLIC_URL ? ["", `Open the install center: ${PUBLIC_URL}/#library`] : [])
+  ];
+  await reply(chatId, lines.join("\n"));
 }
 
 function helpText(tg) {
@@ -2875,10 +6213,22 @@ async function handleBotMessage(message) {
   }
 
   const parsed = parseStartParam(payload);
+  if (parsed && parsed.installCode) {
+    await handleBotInstallStart(message, tg, parsed);
+    return;
+  }
   let link = telegramLinkFor(tg.id);
   if (!link && parsed && parsed.ticket) {
-    const owner = redeemTicket(parsed.ticket);
-    if (owner) link = linkTelegram(tg, owner);
+    if (parsed.multi) {
+      const redeemed = redeemMultiTicket(parsed.ticket);
+      if (redeemed) {
+        link = linkTelegram(tg, redeemed.user);
+        parsed.extIds = redeemed.extIds;
+      }
+    } else {
+      const owner = redeemTicket(parsed.ticket);
+      if (owner) link = linkTelegram(tg, owner);
+    }
   }
   const user = link ? db.users.find((item) => item.id === link.userId) : null;
   if (!user) {
@@ -2888,6 +6238,15 @@ async function handleBotMessage(message) {
         telegramGreeting(tg),
         "",
         "This pairing link expired or was already used. Open the setup wizard in TeleForge, make a new link, and press Start again.",
+        ...(PUBLIC_URL ? ["", `Open TeleForge: ${PUBLIC_URL}/`] : [])
+      ].join("\n"));
+      return;
+    }
+    if (parsed && parsed.multi) {
+      await reply(chat.id, [
+        telegramGreeting(tg),
+        "",
+        "This connect link expired or was already used. Open My extensions in TeleForge while signed in, pick the extensions, and press Connect in Telegram again.",
         ...(PUBLIC_URL ? ["", `Open TeleForge: ${PUBLIC_URL}/`] : [])
       ].join("\n"));
       return;
@@ -2902,6 +6261,24 @@ async function handleBotMessage(message) {
       return;
     }
     await reply(chat.id, helpText(tg));
+    return;
+  }
+
+  if (parsed && parsed.multi) {
+    const items = (Array.isArray(parsed.extIds) ? parsed.extIds : []).map((id) => ({ id, name: extensionName(id) })).filter((item) => item.name);
+    if (!items.length) {
+      await reply(chat.id, `${telegramGreeting(tg)} I could not find those extensions. Open My extensions in TeleForge and try again.`);
+      return;
+    }
+    const newly = [];
+    items.forEach((item) => {
+      if (connectExtension(user, tg.id, item.id, "bot")) newly.push(item.name);
+    });
+    await reply(chat.id, [
+      `Connected ${items.length} extension${items.length === 1 ? "" : "s"}: ${items.map((item) => item.name).join(", ")}.`,
+      "",
+      `This Telegram account is linked to your TeleForge account (${user.email}). They are all in My extensions${newly.length ? "" : " (they were already connected)"}.`
+    ].join("\n"));
     return;
   }
 
@@ -2941,11 +6318,21 @@ async function handleTelegramUpdate(update) {
     if (db.telegramUpdates.length > 300) db.telegramUpdates.splice(0, db.telegramUpdates.length - 300);
     saveDB();
   }
+  if (update.callback_query && typeof update.callback_query === "object") {
+    try {
+      await handleBotCallback(update.callback_query);
+    } catch (error) {
+      console.warn("Telegram callback failed:", error.message);
+      captureServerError(error, { status: 500, context: "telegram-callback" });
+    }
+    return;
+  }
   if (update.message && typeof update.message.text === "string") {
     try {
       await handleBotMessage(update.message);
     } catch (error) {
       console.warn("Telegram update failed:", error.message);
+      captureServerError(error, { status: 500, context: "telegram-update" });
     }
   }
 }
@@ -2994,7 +6381,7 @@ async function pollTelegram() {
   console.log("Telegram bot: long polling started.");
   let offset = 0;
   while (telegramPolling) {
-    const updates = await telegramCall("getUpdates", { offset, timeout: 20, allowed_updates: ["message"] }, 30000);
+    const updates = await telegramCall("getUpdates", { offset, timeout: 20, allowed_updates: ["message", "callback_query"] }, 30000);
     if (!Array.isArray(updates)) {
       telegramLastPollError = "Telegram did not answer the update request.";
       await new Promise((resolve) => setTimeout(resolve, 3000));
@@ -3025,7 +6412,7 @@ async function startTelegram() {
   const result = await telegramCall("setWebhook", {
     url: TELEGRAM_WEBHOOK_URL,
     secret_token: webhookSecret(),
-    allowed_updates: ["message"]
+    allowed_updates: ["message", "callback_query"]
   });
   if (result) {
     telegramWebhookSetError = "";
@@ -3225,6 +6612,17 @@ function snapshotMedia({ force = false } = {}) {
 
 function trySnapshotMedia(options) {
   try { return snapshotMedia(options); } catch (error) { console.warn("Could not write a rolling media backup:", error.message); return null; }
+}
+
+/* Remove media files from the live folder and every rolling snapshot, so deleted uploads do not stay on disk. */
+function removeMediaFiles(filenames) {
+  for (const filename of filenames) {
+    if (!filename || path.basename(filename) !== filename) continue;
+    try { fs.rmSync(path.join(MEDIA_DIR, filename), { force: true }); } catch (error) {}
+    for (const dir of listMediaBackupDirs()) {
+      try { fs.rmSync(path.join(MEDIA_BACKUP_DIR, dir, filename), { force: true }); } catch (error) {}
+    }
+  }
 }
 
 function mediaBackupInfo() {
@@ -3842,24 +7240,7 @@ async function deliverReviewerCode(req, user, code) {
   const masked = maskEmail(user.email);
   if (mailConfigured()) {
     const mail = reviewerCodeEmail(user, code);
-    try {
-      await sendMail({
-        host: MAIL_HOST,
-        port: MAIL_PORT,
-        secure: MAIL_SECURE,
-        user: MAIL_USER,
-        pass: MAIL_PASS,
-        from: MAIL_FROM,
-        to: user.email,
-        subject: mail.subject,
-        text: mail.text
-      });
-    } catch (error) {
-      console.warn("Reviewer sign-in code email failed:", error.message);
-      const failure = fail(503, "We could not send your sign-in code email. Try again in a moment.");
-      failure.safe = true;
-      throw failure;
-    }
+    queueMail(mailMessageFor(user, mail.subject, mail.text), "Reviewer sign-in code email");
     return {
       delivery: "email",
       maskedEmail: masked,
@@ -3934,6 +7315,7 @@ async function resendReviewerChallenge(req, row) {
   const now = Date.now();
   const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
   const salt = crypto.randomBytes(16).toString("hex");
+  row.kind = "email";
   row.codeSalt = salt;
   row.codeHash = hashCode(code, salt);
   row.attempts = 0;
@@ -3944,6 +7326,103 @@ async function resendReviewerChallenge(req, row) {
   return {
     secondStep: "email",
     ...delivery,
+    expiresAt: new Date(row.expiresAt).toISOString()
+  };
+}
+
+/* ---------- Passkeys (WebAuthn) for reviewers ---------- */
+const PASSKEY_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const webauthnChallenges = new Map();
+
+function webauthnConfig(req) {
+  const origin = requestOrigin(req) || siteBaseURL(req) || `http://localhost:${PORT}`;
+  let host = "";
+  try { host = new URL(origin).hostname; } catch (error) { host = ""; }
+  const rpId = cleanText(process.env.WEBAUTHN_RP_ID || host, 120).toLowerCase();
+  return { origin, rpId };
+}
+
+function passkeysForUser(userId) {
+  return (Array.isArray(db.passkeys) ? db.passkeys : []).filter((row) => row && row.userId === userId);
+}
+
+function publicPasskey(row) {
+  return {
+    id: row.id,
+    label: row.label || "Passkey",
+    createdAt: row.createdAt || null,
+    lastUsedAt: row.lastUsedAt || null,
+    algorithm: row.algorithm || ""
+  };
+}
+
+function passkeyOptions(req, user, challenge, existing) {
+  const rpId = webauthnConfig(req).rpId;
+  return {
+    challenge,
+    rp: { name: "TeleForge", id: rpId },
+    user: { id: webauthn.base64url(Buffer.from(user.id, "utf8")), name: user.email, displayName: user.name || user.email },
+    pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+    rpId,
+    timeout: 60000,
+    attestation: "none",
+    userVerification: "preferred",
+    excludeCredentials: existing.map((row) => ({ type: "public-key", id: row.credentialId }))
+  };
+}
+
+function putWebauthnChallenge(userId, kind) {
+  const challenge = webauthn.randomChallenge();
+  webauthnChallenges.set(`${kind}:${userId}`, { challenge, expiresAt: Date.now() + PASSKEY_CHALLENGE_TTL_MS });
+  return challenge;
+}
+
+function takeWebauthnChallenge(userId, kind) {
+  const key = `${kind}:${userId}`;
+  const row = webauthnChallenges.get(key);
+  webauthnChallenges.delete(key);
+  if (!row || row.expiresAt <= Date.now()) throw fail(400, "This passkey request has expired. Try again.");
+  return row.challenge;
+}
+
+function startPasskeyChallenge(req, user, timezone) {
+  const now = Date.now();
+  pruneReviewerLogins(now);
+  const rows = Array.isArray(db.reviewerLogins) ? db.reviewerLogins : (db.reviewerLogins = []);
+  const challenge = crypto.randomBytes(32).toString("base64url");
+  const row = {
+    id: newId("rlg"),
+    kind: "passkey",
+    userId: user.id,
+    challengeHash: sha256(challenge),
+    createdAt: new Date(now).toISOString(),
+    expiresAt: now + PASSKEY_CHALLENGE_TTL_MS,
+    attempts: 0,
+    device: describeDevice(req),
+    place: sessionPlace(req),
+    timezone: cleanText(timezone, 60)
+  };
+  rows.push(row);
+  const mine = rows.filter((item) => item && item.userId === user.id).sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+  while (mine.length > 5) {
+    const old = mine.shift();
+    const index = rows.indexOf(old);
+    if (index >= 0) rows.splice(index, 1);
+  }
+  if (rows.length > 500) rows.splice(0, rows.length - 500);
+  saveDB();
+  const keys = passkeysForUser(user.id);
+  return {
+    secondStep: "passkey",
+    challenge,
+    publicKey: {
+      challenge,
+      rpId: webauthnConfig(req).rpId,
+      timeout: 60000,
+      userVerification: "preferred",
+      allowCredentials: keys.map((key) => ({ type: "public-key", id: key.credentialId }))
+    },
+    message: "Use your passkey or security key to finish signing in. You can also ask for an email code instead.",
     expiresAt: new Date(row.expiresAt).toISOString()
   };
 }
@@ -3992,22 +7471,7 @@ async function issueVerification(req, user) {
 
   const link = `${siteBaseURL(req) || `http://localhost:${PORT}`}/?verify=${encodeURIComponent(token)}`;
   const mail = verifyEmail(user, link);
-  try {
-    await sendMail({
-      host: MAIL_HOST,
-      port: MAIL_PORT,
-      secure: MAIL_SECURE,
-      user: MAIL_USER,
-      pass: MAIL_PASS,
-      from: MAIL_FROM,
-      to: user.email,
-      subject: mail.subject,
-      text: mail.text,
-      html: mail.html
-    });
-  } catch (error) {
-    console.warn("Verification email failed:", error.message);
-  }
+  queueMail(mailMessageFor(user, mail.subject, mail.text, mail.html), "Verification email");
 }
 
 function signupPending(email) {
@@ -4142,22 +7606,7 @@ async function emailReviewersAboutRemovedListings(listings, excludeEmail) {
   }
   const mail = removedListingsEmail(listings);
   for (const to of recipients) {
-    try {
-      await sendMail({
-        host: MAIL_HOST,
-        port: MAIL_PORT,
-        secure: MAIL_SECURE,
-        user: MAIL_USER,
-        pass: MAIL_PASS,
-        from: MAIL_FROM,
-        to,
-        subject: mail.subject,
-        text: mail.text,
-        html: mail.html
-      });
-    } catch (error) {
-      console.warn("Reviewer notice email failed:", error.message);
-    }
+    queueMail({ ...mailMessageFor({ email: to }, mail.subject, mail.text, mail.html) }, "Reviewer notice email");
   }
 }
 
@@ -4166,11 +7615,57 @@ async function handleApi(req, res, url) {
   const pathname = url.pathname.replace(/\/+$/, "") || "/api";
   const method = req.method || "GET";
 
+  /* Builder API tokens let a deploy script post release notes and read questions without a browser session. */
+  const builderApiPath = pathname.startsWith("/api/builder/");
+
   /* Telegram calls this URL directly. It sends its own secret header instead of our client header. */
+  /* Browsers send CSP violation reports without our custom request header. Accept them without a session. */
+  if (pathname === "/api/csp-report" && method === "POST") {
+    if (!allow(`csp-report:${clientIP(req)}`, 60, 60 * 1000)) {
+      res.writeHead(204, baseHeaders());
+      res.end();
+      return;
+    }
+    let parsed = null;
+    try {
+      const raw = await readRawReportBody(req, 16 * 1024);
+      parsed = JSON.parse(raw.toString("utf8"));
+    } catch (error) {
+      parsed = null;
+    }
+    const items = parsed && Array.isArray(parsed) ? parsed : [parsed && (parsed["csp-report"] || parsed)];
+    const now = nowISO();
+    let added = 0;
+    items.slice(0, 3).forEach((item) => {
+      if (!item || typeof item !== "object") return;
+      const row = {
+        id: newId("csp"),
+        at: now,
+        directive: cleanText(item["violated-directive"] || item.effectiveDirective || item.violatedDirective, 100),
+        blocked: cleanText(item["blocked-uri"] || item.blockedURL || item.blockedUri, 300),
+        document: cleanText(item["document-uri"] || item.documentURL || item.documentUri, 300),
+        source: cleanText(item["source-file"] || item.sourceFile, 300),
+        line: Number(item["line-number"] || item.lineNumber) || 0
+      };
+      if (!row.directive && !row.blocked && !row.document) return;
+      if (!Array.isArray(db.cspReports)) db.cspReports = [];
+      db.cspReports.unshift(row);
+      added += 1;
+    });
+    if (added) {
+      db.cspReports = db.cspReports.slice(0, 200);
+      saveDB();
+    }
+    res.writeHead(204, baseHeaders());
+    res.end();
+    return;
+  }
+
   if (pathname === "/api/telegram/webhook") {
     if (method !== "POST") {
-      sendJSON(req, res, 405, { error: "Method not allowed." }, { Allow: "POST" });
-      return;
+      const methodError = fail(405, "Method not allowed.");
+      methodError.headers = { Allow: "POST" };
+      throw methodError;
     }
     if (!TELEGRAM_BOT_TOKEN) throw fail(503, "Telegram bot is not set up on this server.");
     if (!safeEqual(req.headers["x-telegram-bot-api-secret-token"] || "", webhookSecret())) {
@@ -4182,10 +7677,39 @@ async function handleApi(req, res, url) {
     return;
   }
 
-  // Block cross-site form posts. Our client always sends this header.
-  if (method !== "GET" && method !== "HEAD" && String(req.headers["x-requested-with"] || "") !== "telestore") {
-    sendJSON(req, res, 403, { error: "Missing request header." });
-    return;
+  // Block cross-site form posts. Our client always sends this header; builder API scripts use a Bearer token.
+  const mutating = method !== "GET" && method !== "HEAD";
+  if (mutating && String(req.headers["x-requested-with"] || "") !== "telestore" && !builderApiPath) {
+    throw fail(403, "Missing request header.");
+  }
+
+  /* State-changing requests need a same-site origin and the session's CSRF token. */
+  if (mutating && !builderApiPath) {
+    const originHeader = String(req.headers.origin || "").trim();
+    if (originHeader) {
+      let originValue = "";
+      try { originValue = new URL(originHeader).origin; } catch (error) { originValue = ""; }
+      const allowedOrigins = new Set();
+      const own = requestOrigin(req);
+      if (own) { try { allowedOrigins.add(new URL(own).origin); } catch (error) {} }
+      if (PUBLIC_URL) { try { allowedOrigins.add(new URL(PUBLIC_URL).origin); } catch (error) {} }
+      if (!originValue || !allowedOrigins.has(originValue)) {
+        throw fail(403, "Blocked cross-site request.");
+      }
+    }
+    if (String(req.headers["sec-fetch-site"] || "").trim().toLowerCase() === "cross-site") {
+      throw fail(403, "Blocked cross-site request.");
+    }
+    const cookieToken = parseCookies(req)[COOKIE_NAME];
+    const session = cookieToken ? sessionForToken(cookieToken) : null;
+    if (session) {
+      const supplied = String(req.headers["x-csrf-token"] || "").trim();
+      if (!session.csrfToken || !safeEqual(supplied, session.csrfToken)) {
+        const csrfError = fail(403, "Refresh the page and try again.");
+        csrfError.code = "csrf";
+        throw csrfError;
+      }
+    }
   }
 
   if (pathname === "/api/health" && method === "GET") {
@@ -4306,12 +7830,370 @@ async function handleApi(req, res, url) {
     return;
   }
 
-  if (pathname === "/api/extensions" && method === "GET") {
-    const extensions = db.published
-      .slice()
-      .sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)))
-      .map(publicPublished);
-    sendJSON(req, res, 200, { extensions });
+  if ((pathname === "/api/extensions" || pathname === "/api/search" || pathname === "/api/search/suggestions") && method === "GET") {
+    const params = url.searchParams;
+    const q = String(params.get("q") || "").trim().slice(0, 120);
+    const category = String(params.get("category") || "all").trim().toLowerCase().slice(0, 40);
+    const context = String(params.get("context") || params.get("worksIn") || "").trim().toLowerCase().slice(0, 40);
+    const tab = String(params.get("tab") || "new").trim().toLowerCase().slice(0, 30);
+    const verified = params.get("verified") === "1" || params.get("verified") === "true";
+    const minRating = params.has("minRating") ? Number(params.get("minRating")) : NaN;
+    const idsParam = String(params.get("ids") || "").trim();
+    const cacheKey = `${url.pathname}?${params.toString()}`;
+    const cacheHit = listCache.get(cacheKey);
+    if (cacheHit) {
+      sendJSON(req, res, 200, cacheHit, { "X-Teleforge-Cache": "hit" });
+      return;
+    }
+    const allRows = catalogRows();
+    const version = catalogVersion();
+    let payload;
+    if (pathname === "/api/search/suggestions") {
+      const suggestion = searchLib.suggestListings(allRows, q, { phraseLimit: 5, extensionLimit: 4 });
+      payload = { query: q, phrases: suggestion.phrases, extensions: suggestion.extensions, catalogVersion: version };
+      listCache.set(cacheKey, payload);
+      sendJSON(req, res, 200, payload, { "X-Teleforge-Cache": "miss" });
+      return;
+    }
+    if (idsParam) {
+      const wanted = new Set(idsParam.split(",").map((value) => value.trim()).filter(Boolean).slice(0, 200));
+      const rows = allRows.filter((ext) => wanted.has(ext.id));
+      payload = { extensions: rows, total: rows.length, query: q, catalogVersion: version };
+      listCache.set(cacheKey, payload);
+      sendJSON(req, res, 200, payload, { "X-Teleforge-Cache": "miss" });
+      return;
+    }
+    const hasPage = params.has("page") || params.has("limit");
+    const page = Math.max(1, Math.floor(Number(params.get("page")) || 1));
+    const limit = params.has("limit") ? Math.max(1, Math.min(100, Math.floor(Number(params.get("limit")) || 24))) : (hasPage ? 24 : 0);
+    const filterBase = searchLib.filterAndRankListings(allRows, { category: "all", context, tab, verified, minRating });
+    const categoryCounts = { all: filterBase.length };
+    Object.keys(BUILTIN_CATEGORY_LABELS).forEach((id) => { categoryCounts[id] = 0; });
+    filterBase.forEach((ext) => {
+      const key = String(ext.category || "");
+      if (key) categoryCounts[key] = (categoryCounts[key] || 0) + 1;
+    });
+    const extensions = searchLib.filterAndRankListings(filterBase, { q, category, context, tab, verified, minRating });
+    const total = extensions.length;
+    let suggestion = "";
+    if (q && total === 0) {
+      const withoutFilters = searchLib.filterAndRankListings(allRows, { q, tab: "trending" });
+      if (!withoutFilters.length) suggestion = searchLib.suggestQueryCorrection(allRows, q);
+    }
+    if (limit > 0) {
+      const start = Math.min((page - 1) * limit, total);
+      const rows = extensions.slice(start, start + limit);
+      const hasMore = start + rows.length < total;
+      payload = { extensions: rows, total, page, limit, offset: start, hasMore, nextPage: hasMore ? page + 1 : null, query: q, suggestion, categoryCounts, catalogVersion: version };
+    } else {
+      payload = { extensions, total, query: q, suggestion, categoryCounts, catalogVersion: version };
+    }
+    if (pathname === "/api/search") payload.results = payload.extensions;
+    listCache.set(cacheKey, payload);
+    sendJSON(req, res, 200, payload, { "X-Teleforge-Cache": "miss" });
+    return;
+  }
+
+  /* ----- Install hub: preview, one-tap link, compatibility, demo, updates, and removal ----- */
+  const installLinkMatch = pathname.match(/^\/api\/extensions\/([^/]+)\/install\/link$/);
+  if (installLinkMatch && method === "POST") {
+    const user = requireUser(req);
+    if (!allow(`install-link:${user.id}`, 30, 60 * 60 * 1000)) throw fail(429, "Too many install links. Wait a little and try again.");
+    const extId = decodeParam(installLinkMatch[1]);
+    if (!EXT_ID_RE.test(extId) || !listingIsLive(extId)) throw fail(404, "That tool is not in the store.");
+    const body = await readJSONBody(req);
+    const context = INSTALL_CONTEXTS.includes(body.context) ? body.context : "private";
+    const compatibility = installCompatibility(extId, {}, context);
+    if (!compatibility.supported) {
+      const where = context === "group" ? "groups" : context === "channel" ? "channels" : "private chats";
+      throw fail(400, `${extensionName(extId) || "This tool"} works in ${compatibility.worksIn.join(", ")}, not ${where}.`, { context: `This tool does not work in ${where}.` });
+    }
+    const isMonitor = req.headers["x-teleforge-monitor"] === "1";
+    const link = createInstallSession(user, extId, { context, optionalPermissions: body.optionalPermissions, skipSave: isMonitor });
+    if (!isMonitor) recordInstallFlowEvent("link");
+    sendJSON(req, res, 201, { ok: true, ...link, linkedTelegram: Boolean(telegramLinkForUser(user.id)) });
+    return;
+  }
+
+  const installInfoMatch = pathname.match(/^\/api\/extensions\/([^/]+)\/(install|demo|compatibility)$/);
+  if (installInfoMatch) {
+    const extId = decodeParam(installInfoMatch[1]);
+    if (!EXT_ID_RE.test(extId) || !listingIsLive(extId)) throw fail(404, "That tool is not in the store.");
+    const action = installInfoMatch[2];
+    if (action === "install" && method === "GET") {
+      const context = INSTALL_CONTEXTS.includes(url.searchParams.get("context")) ? url.searchParams.get("context") : "private";
+      const user = sessionUser(req);
+      const config = publicInstallConfig(extId);
+      const updates = (Array.isArray(db.installUpdates) ? db.installUpdates : [])
+        .filter((row) => row && row.extId === extId)
+        .sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)))
+        .slice(0, 10)
+        .map(publicInstallUpdate);
+      sendJSON(req, res, 200, {
+        ok: true,
+        ...config,
+        configured: (Array.isArray(db.installConfigs) ? db.installConfigs : []).some((row) => row && row.extId === extId),
+        context,
+        compatibility: installCompatibility(extId, {}, context),
+        installed: user ? installsFor(user.id).filter((row) => row.extId === extId) : [],
+        updates
+      });
+      return;
+    }
+    if (action === "demo" && method === "GET") {
+      sendJSON(req, res, 200, { ok: true, ...publicInstallDemo(extId) });
+      return;
+    }
+    if (action === "compatibility" && method === "POST") {
+      if (!allow(`install-compat:${clientIP(req)}`, 180, 60 * 60 * 1000)) throw fail(429, "Too many compatibility checks. Wait a little and try again.");
+      const body = await readJSONBody(req);
+      const context = INSTALL_CONTEXTS.includes(body.context) ? body.context : "private";
+      sendJSON(req, res, 200, { ok: true, ...installCompatibility(extId, body, context) });
+      return;
+    }
+  }
+
+  if (pathname === "/api/installs" && method === "POST") {
+    const user = requireUser(req);
+    if (!allow(`install-create:${user.id}`, 60, 60 * 60 * 1000)) throw fail(429, "Too many install actions. Wait a little and try again.");
+    const body = await readJSONBody(req);
+    const extId = cleanText(body.extId, 80);
+    if (!EXT_ID_RE.test(extId) || !listingIsLive(extId)) throw fail(404, "That tool is not in the store.");
+    const context = INSTALL_CONTEXTS.includes(body.context) ? body.context : "private";
+    if (context !== "private") throw fail(400, "Group and channel installs start with a Telegram link so we can check admin rights.");
+    const link = telegramLinkForUser(user.id);
+    const result = createInstallRecord(user, extId, {
+      context: "private",
+      tgId: link ? link.tgId : "",
+      optionalPermissions: body.optionalPermissions,
+      source: "web"
+    });
+    if (!result.created) throw fail(409, "This tool is already installed.");
+    sendJSON(req, res, 201, { ok: true, install: publicInstall(result.install) });
+    return;
+  }
+
+  if (pathname === "/api/me/installs" && method === "GET") {
+    const user = requireUser(req);
+    sendJSON(req, res, 200, { ok: true, installs: installsFor(user.id), installedAt: nowISO() });
+    return;
+  }
+
+  const installActionMatch = pathname.match(/^\/api\/installs\/([^/]+)(?:\/(update|rollback))?$/);
+  if (installActionMatch) {
+    const user = requireUser(req);
+    const id = decodeParam(installActionMatch[1]);
+    const action = installActionMatch[2] || "";
+    const install = (Array.isArray(db.installs) ? db.installs : []).find((row) => row && row.id === id && row.userId === user.id && row.status === "active");
+    if (!install) throw fail(404, "That installed tool was not found.");
+    if (action === "update" && method === "POST") {
+      if (!allow(`install-update:${user.id}`, 60, 60 * 60 * 1000)) throw fail(429, "Too many update actions. Wait a little and try again.");
+      const update = pendingInstallUpdate(install);
+      if (!update) throw fail(409, "This tool is up to date.");
+      sendJSON(req, res, 200, { ok: true, install: applyInstallUpdate(user, install, update) });
+      return;
+    }
+    if (action === "rollback" && method === "POST") {
+      if (!allow(`install-rollback:${user.id}`, 60, 60 * 60 * 1000)) throw fail(429, "Too many rollback actions. Wait a little and try again.");
+      sendJSON(req, res, 200, { ok: true, install: rollbackInstall(user, install) });
+      return;
+    }
+    if (!action && method === "DELETE") {
+      if (!allow(`install-remove:${user.id}`, 60, 60 * 60 * 1000)) throw fail(429, "Too many removal actions. Wait a little and try again.");
+      ensureInstallData();
+      db.installs = db.installs.filter((row) => row !== install);
+      const stillInstalled = db.installs.some((row) => row && row.userId === user.id && row.extId === install.extId && row.status === "active");
+      if (!stillInstalled) {
+        db.saved = db.saved.filter((row) => !(row.userId === user.id && row.extId === install.extId));
+        db.telegramConnected = db.telegramConnected.filter((row) => !(row.userId === user.id && row.extId === install.extId));
+        db.installSessions = db.installSessions.filter((row) => !(row && row.userId === user.id && row.extId === install.extId));
+      }
+      saveDB();
+      sendJSON(req, res, 200, {
+        ok: true,
+        removed: { install: true, saved: !stillInstalled, connected: !stillInstalled, data: true },
+        installs: installsFor(user.id),
+        message: `${extensionName(install.extId) || install.extName || "Tool"} removed and its saved data deleted.`
+      });
+      return;
+    }
+    throw fail(405, "Method not allowed.");
+  }
+
+  const installConfigMatch = pathname.match(/^\/api\/me\/listings\/([^/]+)\/install-config$/);
+  if (installConfigMatch && (method === "GET" || method === "PUT")) {
+    const user = requireUser(req);
+    const extId = decodeParam(installConfigMatch[1]);
+    const pub = db.published.find((item) => item.id === extId);
+    if (!EXT_ID_RE.test(extId) || !pub) throw fail(404, "That listing is not live.");
+    if (pubOwnerId(pub) !== user.id) throw fail(403, "Only the builder of this listing can change its install setup.");
+    if (method === "GET") {
+      sendJSON(req, res, 200, {
+        ok: true,
+        ...publicInstallConfig(extId),
+        configured: (Array.isArray(db.installConfigs) ? db.installConfigs : []).some((row) => row && row.extId === extId)
+      });
+      return;
+    }
+    if (!allow(`install-config:${user.id}`, 60, 60 * 60 * 1000)) throw fail(429, "Too many install setup changes. Wait a little and try again.");
+    const body = await readJSONBody(req);
+    const config = cleanInstallConfig(body, extId, installConfigFor(extId));
+    saveInstallConfig(extId, config, user);
+    saveDB();
+    sendJSON(req, res, 200, { ok: true, ...publicInstallConfig(extId), configured: true, message: "Install setup saved." });
+    return;
+  }
+
+  const installUpdateMatch = pathname.match(/^\/api\/me\/listings\/([^/]+)\/install-updates$/);
+  if (installUpdateMatch && method === "POST") {
+    const user = requireUser(req);
+    if (!allow(`install-publish:${user.id}`, 30, 60 * 60 * 1000)) throw fail(429, "Too many update publishes. Wait a little and try again.");
+    const extId = decodeParam(installUpdateMatch[1]);
+    if (!EXT_ID_RE.test(extId)) throw fail(400, "Unknown listing.");
+    const body = await readJSONBody(req);
+    const result = publishInstallUpdate(user, extId, body);
+    sendJSON(req, res, 201, { ok: true, ...result, message: `Update ${result.update.version} published.` });
+    return;
+  }
+
+  /* ----- Reviews for built-in and live listings. One review per account, after a Telegram connect. ----- */
+  const socialReviewMatch = pathname.match(/^\/api\/extensions\/([^/]+)\/reviews$/);
+  if (socialReviewMatch && method === "GET") {
+    const extId = decodeParam(socialReviewMatch[1]);
+    if (!EXT_ID_RE.test(extId)) throw fail(400, "Unknown extension.");
+    sendJSON(req, res, 200, reviewsFor(extId));
+    return;
+  }
+  if (socialReviewMatch && method === "POST") {
+    const user = requireUser(req);
+    if (!allow(`review:${user.id}`, 30, 60 * 60 * 1000)) throw fail(429, "You sent many reviews in the last hour. Wait a little and try again.");
+    const extId = decodeParam(socialReviewMatch[1]);
+    if (!listingIsLive(extId)) throw fail(404, "That extension is not in the store.");
+    if (!userConnectedExt(user.id, extId)) throw fail(403, "Connect this extension in Telegram first. Press Add, then come back to rate it.");
+    const body = await readJSONBody(req);
+    const rating = Number(body.rating);
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      throw fail(400, "Choose a rating from 1 to 5 stars.", { rating: "Choose a rating from 1 to 5 stars." });
+    }
+    const text = cleanText(body.text, 500);
+    if (text && text.length < 3) {
+      throw fail(400, "Write at least 3 characters, or leave the review text empty.", { text: "Write at least 3 characters, or leave the review text empty." });
+    }
+    if (!Array.isArray(db.reviews)) db.reviews = [];
+    const existing = db.reviews.find((row) => row.userId === user.id && row.extId === extId);
+    if (existing) {
+      if (existing.hidden || existing.removed) {
+        throw fail(403, "This review was hidden by a moderator. Wait for a reviewer to restore it before you change it.");
+      }
+      existing.rating = rating;
+      existing.text = text;
+      existing.updatedAt = nowISO();
+    } else {
+      db.reviews.unshift({ id: newId("rev"), extId, userId: user.id, author: user.name || "", rating, text, createdAt: nowISO(), updatedAt: null });
+    }
+    saveDB();
+    sendJSON(req, res, 201, { ok: true, ...reviewsFor(extId) });
+    return;
+  }
+
+  /* ----- "Still works" votes and broken-link reports on a listing ----- */
+  const socialFeedbackMatch = pathname.match(/^\/api\/extensions\/([^/]+)\/feedback$/);
+  if (socialFeedbackMatch && method === "GET") {
+    const extId = decodeParam(socialFeedbackMatch[1]);
+    if (!EXT_ID_RE.test(extId)) throw fail(400, "Unknown extension.");
+    sendJSON(req, res, 200, feedbackSummary(extId));
+    return;
+  }
+  if (socialFeedbackMatch && method === "POST") {
+    if (!allow(`feedback:${clientIP(req)}`, 30, 10 * 60 * 1000)) throw fail(429, "Too many reports from this connection. Wait a few minutes and try again.");
+    const extId = decodeParam(socialFeedbackMatch[1]);
+    if (!listingIsLive(extId)) throw fail(404, "That extension is not in the store.");
+    const user = sessionUser(req);
+    const body = await readJSONBody(req);
+    const kind = body.kind === "broken" ? "broken" : body.kind === "works" ? "works" : "";
+    if (!kind) throw fail(400, "Choose “Still works” or “Report a problem”.");
+    const note = cleanText(body.note, 300);
+    if (kind === "broken" && note.length < 3) {
+      throw fail(400, "Add a short note about the problem (at least 3 characters).", { note: "Add a short note about the problem (at least 3 characters)." });
+    }
+    if (!Array.isArray(db.listingFeedback)) db.listingFeedback = [];
+    const row = { id: newId("fdb"), extId, kind, note, userId: user ? user.id : "", userName: user ? user.name : "", createdAt: nowISO() };
+    db.listingFeedback.unshift(row);
+    if (db.listingFeedback.length > 3000) db.listingFeedback.length = 3000;
+    if (kind === "broken") {
+      notifyAdmins({
+        kind: "report",
+        title: `Broken-link report for ${extensionName(extId) || extId}`,
+        body: note,
+        href: "#admin-panel-reports"
+      });
+    }
+    saveDB();
+    sendJSON(req, res, 201, { ok: true, ...feedbackSummary(extId) });
+    return;
+  }
+
+  /* ----- Questions for a listing, with public answers from the builder ----- */
+  const socialQuestionMatch = pathname.match(/^\/api\/extensions\/([^/]+)\/questions$/);
+  if (socialQuestionMatch && method === "GET") {
+    const extId = decodeParam(socialQuestionMatch[1]);
+    if (!EXT_ID_RE.test(extId)) throw fail(400, "Unknown extension.");
+    sendJSON(req, res, 200, { extId, questions: questionsFor(extId) });
+    return;
+  }
+  if (socialQuestionMatch && method === "POST") {
+    if (!allow(`question:${clientIP(req)}`, 15, 10 * 60 * 1000)) throw fail(429, "Too many questions from this connection. Wait a few minutes and try again.");
+    const extId = decodeParam(socialQuestionMatch[1]);
+    if (!listingIsLive(extId)) throw fail(404, "That extension is not in the store.");
+    const user = sessionUser(req);
+    const body = await readJSONBody(req);
+    const text = cleanText(body.text, 500);
+    if (text.length < 10) {
+      throw fail(400, "Write your question in at least 10 characters.", { text: "Write your question in at least 10 characters." });
+    }
+    const name = cleanText(body.name, 60) || (user && user.name) || "A visitor";
+    if (!Array.isArray(db.questions)) db.questions = [];
+    const row = { id: newId("q"), extId, userId: user ? user.id : "", name, text, createdAt: nowISO(), answer: null };
+    db.questions.unshift(row);
+    if (db.questions.length > 2000) db.questions.length = 2000;
+    const pub = db.published.find((item) => item.id === extId);
+    if (pub) {
+      await emailBuilder(req, pub, `New question about ${pub.name}`, `${name} asked a question about ${pub.name} on TeleForge:\n\n${text}\n\nAnswer it from My extensions in the builder tools.`);
+    }
+    notifyAdmins({
+      kind: "review",
+      title: `New question about ${extensionName(extId) || extId}`,
+      body: `${name}: ${text.slice(0, 140)}${text.length > 140 ? "…" : ""}`,
+      href: "#admin-panel-reports"
+    });
+    saveDB();
+    sendJSON(req, res, 201, { ok: true, question: publicQuestion(row), questions: questionsFor(extId) });
+    return;
+  }
+
+  /* ----- Public builder profile with all live listings ----- */
+  const socialBuilderMatch = pathname.match(/^\/api\/builders\/([^/]+)$/);
+  if (socialBuilderMatch && method === "GET") {
+    const userId = decodeParam(socialBuilderMatch[1]);
+    const user = db.users.find((item) => item.id === userId);
+    const listings = user ? builderListingsFor(userId) : [];
+    if (!user || !listings.length) throw fail(404, "Builder not found.");
+    const viewer = sessionUser(req);
+    sendJSON(req, res, 200, {
+      builder: { id: user.id, name: user.name || "Builder", ...builderProfileFor(user.id), joinedAt: user.createdAt || "", followers: followerIdsFor(user.id).length },
+      listings: listings.map((pub) => publicPublished(pub)),
+      following: Boolean(viewer && (Array.isArray(db.follows) ? db.follows : []).some((row) => row.userId === viewer.id && row.builderId === user.id))
+    });
+    return;
+  }
+
+  /* ----- Public shared collection ----- */
+  const socialCollectionMatch = pathname.match(/^\/api\/collections\/([^/]+)$/);
+  if (socialCollectionMatch && method === "GET") {
+    const shareId = decodeParam(socialCollectionMatch[1]);
+    const row = (Array.isArray(db.collections) ? db.collections : []).find((item) => item && item.shareId === shareId);
+    if (!row) throw fail(404, "Collection not found.");
+    sendJSON(req, res, 200, { collection: publicCollection(row) });
     return;
   }
 
@@ -4427,14 +8309,23 @@ async function handleApi(req, res, url) {
     const buffer = Buffer.from(rawBase64, "base64");
     if (buffer.length === 0 || buffer.length > rule.maxBytes) throw fail(413, `File exceeds the ${Math.round(rule.maxBytes / (1024 * 1024))} MB limit for ${rule.kind} uploads.`);
     if (!rule.checkMagic(buffer)) throw fail(400, "File content does not match the declared photo or video format.");
-    assertMediaUploadAllowed(user.id, buffer.length);
+    /* Re-encode images, strip metadata, and block malware before the file is stored. */
+    let clean;
+    try {
+      clean = sanitizeMedia(buffer, rawMime);
+    } catch (error) {
+      throw fail(400, error.message || "This file did not pass the upload safety check.");
+    }
+    const cleanBuffer = clean.buffer;
+    if (cleanBuffer.length > rule.maxBytes) throw fail(413, `File exceeds the ${Math.round(rule.maxBytes / (1024 * 1024))} MB limit for ${rule.kind} uploads.`);
+    assertMediaUploadAllowed(user.id, cleanBuffer.length);
     fs.mkdirSync(MEDIA_DIR, { recursive: true });
     const filename = `${crypto.randomUUID()}.${rule.ext}`;
     const targetPath = path.resolve(MEDIA_DIR, filename);
     if (!targetPath.startsWith(MEDIA_DIR + path.sep)) throw fail(400, "Invalid upload destination.");
-    fs.writeFileSync(targetPath, buffer, { flag: "wx" });
-    recordMediaFile(user.id, filename, buffer.length, rawMime, rule.kind);
-    sendJSON(req, res, 201, { url: `/api/media/${filename}`, type: rule.kind, mimeType: rawMime, size: buffer.length });
+    fs.writeFileSync(targetPath, cleanBuffer, { flag: "wx" });
+    recordMediaFile(user.id, filename, cleanBuffer.length, rawMime, rule.kind);
+    sendJSON(req, res, 201, { url: mediaPublicURL(filename), type: rule.kind, mimeType: rawMime, size: cleanBuffer.length, metadataRemoved: clean.removedMetadata || 0 });
     return;
   }
 
@@ -4476,8 +8367,9 @@ async function handleApi(req, res, url) {
     if (!Number.isInteger(offset) || offset < 0) throw fail(400, "Upload offset is not valid.");
     if (offset !== currentSize) {
       req.resume();
-      sendJSON(req, res, 409, { error: "Upload offset is out of date. Continue from the received size.", received: currentSize });
-      return;
+      const offsetError = fail(409, "Upload offset is out of date. Continue from the received size.");
+      offsetError.extra = { received: currentSize };
+      throw offsetError;
     }
     const chunk = await readRawBody(req, MEDIA_CHUNK_SIZE + UPLOAD_PART_SLACK);
     if (!chunk.length) throw fail(400, "The upload part is empty.");
@@ -4506,24 +8398,37 @@ async function handleApi(req, res, url) {
       throw fail(404, "This upload is no longer open. Start the upload again.");
     }
     if (received !== meta.size) {
-      sendJSON(req, res, 409, { error: "The upload is not complete yet. Send the rest, then finish.", received, size: meta.size });
-      return;
+      const incompleteError = fail(409, "The upload is not complete yet. Send the rest, then finish.");
+      incompleteError.extra = { received, size: meta.size };
+      throw incompleteError;
     }
     const buffer = fs.readFileSync(uploadPartPath(id));
     if (!rule.checkMagic(buffer)) {
       removeUpload(id);
       throw fail(400, "File content does not match the declared photo or video format.");
     }
+    let clean;
+    try {
+      clean = sanitizeMedia(buffer, meta.mimeType);
+    } catch (error) {
+      removeUpload(id);
+      throw fail(400, error.message || "This file did not pass the upload safety check.");
+    }
+    const cleanBuffer = clean.buffer;
+    if (cleanBuffer.length > rule.maxBytes) {
+      removeUpload(id);
+      throw fail(413, `File exceeds the ${Math.round(rule.maxBytes / (1024 * 1024))} MB limit for ${rule.kind} uploads.`);
+    }
     /* The open upload reserved this size at the start, so leave it out of the pending count once. */
-    assertMediaUploadAllowed(user.id, meta.size, id);
+    assertMediaUploadAllowed(user.id, cleanBuffer.length, id);
     fs.mkdirSync(MEDIA_DIR, { recursive: true });
     const filename = `${crypto.randomUUID()}.${rule.ext}`;
     const targetPath = path.resolve(MEDIA_DIR, filename);
     if (!targetPath.startsWith(MEDIA_DIR + path.sep)) throw fail(400, "Invalid upload destination.");
-    fs.renameSync(uploadPartPath(id), targetPath);
+    fs.writeFileSync(targetPath, cleanBuffer, { flag: "wx" });
     removeUpload(id);
-    recordMediaFile(user.id, filename, buffer.length, meta.mimeType, rule.kind);
-    sendJSON(req, res, 201, { url: `/api/media/${filename}`, type: rule.kind, mimeType: meta.mimeType, size: buffer.length });
+    recordMediaFile(user.id, filename, cleanBuffer.length, meta.mimeType, rule.kind);
+    sendJSON(req, res, 201, { url: mediaPublicURL(filename), type: rule.kind, mimeType: meta.mimeType, size: cleanBuffer.length, metadataRemoved: clean.removedMetadata || 0 });
     return;
   }
 
@@ -4569,7 +8474,7 @@ async function handleApi(req, res, url) {
     if (!stats || !stats.isFile()) throw fail(404, "Media file not found.");
     /* Files used by a live listing are public. Other uploads (waiting, replaced, or unused) belong to their account: only the owner and reviewers can open them. */
     const mediaUrl = `/api/media/${filename}`;
-    const isLiveMedia = db.published.some((pub) => Array.isArray(pub.media) && pub.media.some((item) => item && item.url === mediaUrl));
+    const isLiveMedia = db.published.some((pub) => Array.isArray(pub.media) && pub.media.some((item) => item && (item.url === mediaUrl || mediaFilenameFromURL(item.url) === filename)));
     if (!isLiveMedia) {
       const viewer = sessionUser(req);
       const record = (Array.isArray(db.media) ? db.media : []).find((item) => item && item.filename === filename);
@@ -4582,6 +8487,8 @@ async function handleApi(req, res, url) {
       "Content-Type": mime,
       "Content-Length": stats.size,
       "Content-Security-Policy": "default-src 'none'; sandbox",
+      "Content-Disposition": `inline; filename="${filename}"`,
+      "Cross-Origin-Resource-Policy": "cross-origin",
       "Cache-Control": isLiveMedia ? "public, max-age=31536000, immutable" : "private, no-store",
       ...(isLiveMedia ? {} : { "Vary": "Cookie" })
     }));
@@ -4595,7 +8502,9 @@ async function handleApi(req, res, url) {
 
   /* ----- Hybrid rule-based + AI security scanner ----- */
   if (pathname === "/api/scan" && method === "POST") {
+    const user = requireUser(req);
     if (!allow(`scan:${clientIP(req)}`, 20, 60 * 1000)) throw fail(429, "Rate limit reached for security scans. Wait a minute and retry.");
+    if (!allow(`scan-daily:${user.id}`, 10, 24 * 60 * 60 * 1000)) throw fail(429, "Daily scan limit reached. Try again tomorrow.");
     const body = await readJSONBody(req, TOOL_BODY_LIMIT);
     const targetName = cleanText(body.name, 80) || "Untitled Extension";
     const rawCategory = String(body.category || "feature");
@@ -4605,6 +8514,15 @@ async function handleApi(req, res, url) {
     if (manifestJson.length > 16000 || sourceCode.length > 40000) throw fail(400, "Submitted manifest or source code exceeds allowed size limits.");
     if (!manifestJson.trim() && !sourceCode.trim()) throw fail(400, "Provide manifest.json or extension source code to scan.");
 
+    /* Equal requests share one cached result for a while. */
+    const scanCache = getSharedCache();
+    const cacheId = `scan:${cacheKey({ targetName, category, manifestJson, sourceCode })}`;
+    const cached = scanCache.get(cacheId);
+    if (cached) {
+      sendJSON(req, res, cached.status, { ...cached.payload, cached: true });
+      return;
+    }
+
     const staticResult = runStaticSecurityScan({ manifestJson, sourceCode, category });
     const ruleFindings = staticResult.findings;
     const scannedAt = nowISO();
@@ -4612,20 +8530,23 @@ async function handleApi(req, res, url) {
     const ruleOnly = { targetName, category, overallStatus, riskScore, ruleFindings, aiFindings: [], remediation: ruleFindings.map((f) => f.remediation).slice(0, 5), scannedAt, modelUsed: GEMINI_MODEL };
 
     if (!GEMINI_API_KEY) {
-      sendJSON(req, res, 503, {
+      const error = fail(503, "Rule-based scan finished, but AI code audits are not set up on this server.");
+      error.safe = true;
+      error.extra = {
         ...ruleOnly,
         summary: "Rule-based anti-malware scan completed, but GEMINI_API_KEY is not configured for the AI code audit stage.",
         aiStatus: "error",
         aiError: "GEMINI_API_KEY is missing in the server environment. Set it to turn on AI audits."
-      });
-      return;
+      };
+      throw error;
     }
 
     try {
-      const audit = await runAiAudit({ targetName, category, manifestJson, sourceCode, ruleFindings });
+      /* Parallel AI scans wait in one queue, so the service is never flooded. */
+      const audit = await runLimited(() => runAiAudit({ targetName, category, manifestJson, sourceCode, ruleFindings }));
       const combined = [...ruleFindings, ...audit.findings];
       const result = computeRiskAndStatus(combined);
-      sendJSON(req, res, 200, {
+      const payload = {
         targetName,
         category,
         overallStatus: result.overallStatus,
@@ -4637,14 +8558,19 @@ async function handleApi(req, res, url) {
         aiStatus: "completed",
         scannedAt,
         modelUsed: GEMINI_MODEL
-      });
+      };
+      scanCache.set(cacheId, { status: 200, payload });
+      sendJSON(req, res, 200, payload);
     } catch (error) {
-      sendJSON(req, res, 502, {
+      const failed = fail(502, "Rule-based checks finished, but the AI code audit stage failed.");
+      failed.safe = true;
+      failed.extra = {
         ...ruleOnly,
         summary: "Rule-based checks finished, but the AI code audit stage failed.",
         aiStatus: "error",
         aiError: cleanText(error.message, 300)
-      });
+      };
+      throw failed;
     }
     return;
   }
@@ -4672,8 +8598,9 @@ async function handleApi(req, res, url) {
     const scan = runStaticSecurityScan({ manifestJson, sourceCode, category });
     const { riskScore, overallStatus } = computeRiskAndStatus(scan.findings);
     if (overallStatus === "blocked") {
-      sendJSON(req, res, 403, { error: "Export blocked by anti-malware gate. Critical threats were detected in this package.", findings: scan.findings, riskScore });
-      return;
+      const blockedError = fail(403, "Export blocked by anti-malware gate. Critical threats were detected in this package.");
+      blockedError.extra = { findings: scan.findings, riskScore };
+      throw blockedError;
     }
 
     const sha256 = computeCanonicalDigest(manifestJson, sourceCode);
@@ -4842,11 +8769,31 @@ async function handleApi(req, res, url) {
     if (password.length > 200) {
       throw fail(401, "Email or password is not correct.");
     }
+    if (loginLockRemaining(email) > 0) {
+      const minutes = Math.max(1, Math.ceil(loginLockRemaining(email) / 60000));
+      throw fail(429, `Too many wrong passwords for this account. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`);
+    }
     const user = db.users.find((item) => item.email === email);
     const passwordOk = verifyPassword(password, user || { salt: LOGIN_DUMMY_SALT, hash: LOGIN_DUMMY_HASH });
     if (!user || !passwordOk) {
+      if (user) {
+        const failure = noteLoginFailure(email);
+        if (allow(`login-fail-alert:${user.id}`, 1, 15 * 60 * 1000)) {
+          emailSecurityAlert(user, "Failed sign-in attempt on your TeleForge account", [
+            `Address: ${ip}`,
+            `Device: ${describeDevice(req)}`,
+            `Time: ${nowISO()}`,
+            "",
+            "Someone entered a wrong password for your account. If this was not you, consider changing your password."
+          ].join("\n"));
+        }
+        if (failure.lockedUntil > Date.now()) {
+          throw fail(429, "Too many wrong passwords for this account. Try again in 15 minutes.");
+        }
+      }
       throw fail(401, "Email or password is not correct.");
     }
+    clearLoginFailures(email);
     if (!isVerified(user)) {
       const error = fail(403, "Verify your email before you sign in. Open the link in your inbox, or ask for a new one.");
       error.code = "email_unverified";
@@ -4858,14 +8805,87 @@ async function handleApi(req, res, url) {
     if (user.role !== "admin" && ADMIN_EMAILS.includes(email)) {
       user.role = "admin";
     }
-    /* Reviewers need a second step. No session is made until the emailed one-time code is entered. */
+    /* Reviewers need a second step: a passkey when they added one, else an emailed one-time code. */
     if (user.role === "admin") {
+      if (passkeysForUser(user.id).length) {
+        sendJSON(req, res, 200, startPasskeyChallenge(req, user, body.timezone));
+        return;
+      }
       const challenge = await startReviewerChallenge(req, user, body.timezone);
       sendJSON(req, res, 200, challenge);
       return;
     }
     const token = createSession(user, req, body.timezone);
-    sendJSON(req, res, 200, meState(user), { "Set-Cookie": sessionCookie(req, user, token) });
+    sendJSON(req, res, 200, { ...meState(user), csrfToken: csrfForToken(token) }, { "Set-Cookie": sessionCookie(req, user, token) });
+    return;
+  }
+
+  /* Second sign-in step for a reviewer with a passkey. */
+  if (pathname === "/api/auth/login/passkey" && method === "POST") {
+    const ip = clientIP(req);
+    if (!allow(`login-passkey:${ip}`, 30, 10 * 60 * 1000)) throw fail(429, "Too many sign-in attempts. Wait a few minutes and try again.");
+    const body = await readJSONBody(req);
+    const challenge = String(body.challenge == null ? "" : body.challenge).trim();
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(challenge)) {
+      const error = fail(400, "This sign-in has expired. Sign in again.");
+      error.code = "login_expired";
+      throw error;
+    }
+    const rows = Array.isArray(db.reviewerLogins) ? db.reviewerLogins : [];
+    const row = rows.find((item) => item && item.kind === "passkey" && item.challengeHash === sha256(challenge));
+    const now = Date.now();
+    const expired = () => {
+      const error = fail(400, "This passkey sign-in has expired. Sign in again.");
+      error.code = "login_expired";
+      return error;
+    };
+    if (!row || row.expiresAt <= now || (Number(row.attempts) || 0) >= REVIEWER_CODE_MAX_ATTEMPTS) {
+      if (row) {
+        db.reviewerLogins = rows.filter((item) => item !== row);
+        saveDB();
+      }
+      throw expired();
+    }
+    const user = db.users.find((item) => item.id === row.userId);
+    if (!user || user.suspended || !isVerified(user) || user.role !== "admin") {
+      db.reviewerLogins = rows.filter((item) => item !== row);
+      saveDB();
+      throw expired();
+    }
+    const credentialId = cleanText(body.credentialId, 1024);
+    const passkey = passkeysForUser(user.id).find((item) => item.credentialId === credentialId);
+    if (!passkey) throw fail(400, "This passkey is not set up for this account.");
+    let verified;
+    try {
+      const cfg = webauthnConfig(req);
+      verified = webauthn.verifyAssertion({
+        authenticatorData: body.authenticatorData,
+        clientDataJSON: body.clientDataJSON,
+        signature: body.signature,
+        credentialPublicKeyJwk: passkey.publicKeyJwk,
+        expectedChallenge: challenge,
+        expectedOrigin: cfg.origin,
+        expectedRpId: cfg.rpId,
+        previousSignCount: passkey.signCount
+      });
+    } catch (error) {
+      row.attempts = (Number(row.attempts) || 0) + 1;
+      if (row.attempts >= REVIEWER_CODE_MAX_ATTEMPTS) {
+        db.reviewerLogins = rows.filter((item) => item !== row);
+        saveDB();
+        const locked = fail(400, "Too many failed passkey attempts. Sign in again.");
+        locked.code = "login_expired";
+        throw locked;
+      }
+      saveDB();
+      throw fail(400, "Passkey sign-in failed. Try again.");
+    }
+    db.reviewerLogins = rows.filter((item) => item !== row);
+    passkey.signCount = Number(verified.signCount) || passkey.signCount || 0;
+    passkey.lastUsedAt = nowISO();
+    const timezone = cleanText(body.timezone, 60) || row.timezone || "";
+    const token = createSession(user, req, timezone);
+    sendJSON(req, res, 200, { ...meState(user), csrfToken: csrfForToken(token) }, { "Set-Cookie": sessionCookie(req, user, token) });
     return;
   }
 
@@ -4920,11 +8940,11 @@ async function handleApi(req, res, url) {
     db.reviewerLogins = rows.filter((item) => item !== row);
     const timezone = cleanText(body.timezone, 60) || row.timezone || "";
     const token = createSession(user, req, timezone);
-    sendJSON(req, res, 200, meState(user), { "Set-Cookie": sessionCookie(req, user, token) });
+    sendJSON(req, res, 200, { ...meState(user), csrfToken: csrfForToken(token) }, { "Set-Cookie": sessionCookie(req, user, token) });
     return;
   }
 
-  /* Send a new one-time code for a pending reviewer sign-in. The challenge stays the same. */
+  /* Send a new one-time code for a pending reviewer sign-in. A passkey challenge can switch to email code. */
   if (pathname === "/api/auth/login/code/resend" && method === "POST") {
     const ip = clientIP(req);
     if (!allow(`login-code-resend:${ip}`, 15, 10 * 60 * 1000)) throw fail(429, "Too many code requests. Wait a few minutes and try again.");
@@ -4996,7 +9016,83 @@ async function handleApi(req, res, url) {
       return;
     }
     const sessionToken = createSession(user, req, body.timezone);
-    sendJSON(req, res, 200, { ...meState(user), message: "Email verified. You are signed in." }, { "Set-Cookie": sessionCookie(req, user, sessionToken) });
+    sendJSON(req, res, 200, { ...meState(user), csrfToken: csrfForToken(sessionToken), message: "Email verified. You are signed in." }, { "Set-Cookie": sessionCookie(req, user, sessionToken) });
+    return;
+  }
+
+  /* ----- Passkeys for reviewer accounts ----- */
+  if (pathname === "/api/me/passkeys" && method === "GET") {
+    const user = requireAdmin(req);
+    sendJSON(req, res, 200, { passkeys: passkeysForUser(user.id).map(publicPasskey) });
+    return;
+  }
+  if (pathname === "/api/me/passkeys/options" && method === "POST") {
+    const user = requireAdmin(req);
+    if (!allow(`passkey-options:${user.id}`, 20, 10 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const existing = passkeysForUser(user.id);
+    if (existing.length >= 10) throw fail(400, "This account has 10 passkeys. Remove one before you add another.");
+    const challenge = putWebauthnChallenge(user.id, "register");
+    sendJSON(req, res, 200, { publicKey: passkeyOptions(req, user, challenge, existing) });
+    return;
+  }
+  if (pathname === "/api/me/passkeys" && method === "POST") {
+    const user = requireAdmin(req);
+    if (!allow(`passkey-register:${user.id}`, 20, 10 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const body = await readJSONBody(req);
+    checkReviewerPassword(user, body.confirmPassword, "add a passkey", "passkey-confirm");
+    const expectedChallenge = takeWebauthnChallenge(user.id, "register");
+    let verified;
+    try {
+      const cfg = webauthnConfig(req);
+      verified = webauthn.verifyRegistration({
+        attestationObject: body.attestationObject,
+        clientDataJSON: body.clientDataJSON,
+        expectedChallenge,
+        expectedOrigin: cfg.origin,
+        expectedRpId: cfg.rpId
+      });
+    } catch (error) {
+      throw fail(400, "Could not check this passkey. Try again.");
+    }
+    if (!verified || !verified.credentialId || !verified.publicKeyJwk) throw fail(400, "Could not check this passkey. Try again.");
+    if ((Array.isArray(db.passkeys) ? db.passkeys : []).some((row) => row && row.credentialId === verified.credentialId)) {
+      throw fail(409, "This passkey is already added.");
+    }
+    if (!Array.isArray(db.passkeys)) db.passkeys = [];
+    const row = {
+      id: newId("pky"),
+      userId: user.id,
+      credentialId: verified.credentialId,
+      publicKeyJwk: verified.publicKeyJwk,
+      algorithm: verified.algorithm,
+      signCount: Number(verified.signCount) || 0,
+      label: cleanText(body.label, 40) || "Passkey",
+      createdAt: nowISO(),
+      lastUsedAt: null
+    };
+    db.passkeys.push(row);
+    saveDB();
+    emailSecurityAlert(user, "Passkey added to your TeleForge account", `A new passkey (${row.label}) was added at ${nowISO()} from ${clientIP(req)}.\n\nIf this was not you, remove it in your account dialog and change your password.`);
+    sendJSON(req, res, 201, { ok: true, passkey: publicPasskey(row), passkeys: passkeysForUser(user.id).map(publicPasskey) });
+    return;
+  }
+  const passkeyDeleteMatch = pathname.match(/^\/api\/me\/passkeys\/([^/]+)$/);
+  if (passkeyDeleteMatch && method === "DELETE") {
+    const user = requireAdmin(req);
+    let body = {};
+    if (String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+      try { body = await readJSONBody(req); } catch (error) { body = {}; }
+    }
+    checkReviewerPassword(user, body.confirmPassword != null ? body.confirmPassword : req.headers["x-confirm-password"], "remove a passkey", "passkey-confirm");
+    const id = decodeParam(passkeyDeleteMatch[1]);
+    const rows = Array.isArray(db.passkeys) ? db.passkeys : [];
+    const row = rows.find((item) => item && item.userId === user.id && item.id === id);
+    if (!row) throw fail(404, "Passkey not found.");
+    db.passkeys = rows.filter((item) => item !== row);
+    db.reviewerLogins = (Array.isArray(db.reviewerLogins) ? db.reviewerLogins : []).filter((item) => item && !(item.userId === user.id && item.kind === "passkey"));
+    saveDB();
+    emailSecurityAlert(user, "Passkey removed from your TeleForge account", `The passkey (${row.label || "Passkey"}) was removed at ${nowISO()} from ${clientIP(req)}.`);
+    sendJSON(req, res, 200, { ok: true, passkeys: passkeysForUser(user.id).map(publicPasskey) });
     return;
   }
 
@@ -5100,11 +9196,13 @@ async function handleApi(req, res, url) {
     user.salt = crypto.randomBytes(16).toString("hex");
     user.hash = hashPassword(newPassword, user.salt);
     user.passwordChangedAt = nowISO();
-    const token = parseCookies(req)[COOKIE_NAME];
-    const currentHash = token ? sha256(token) : "";
-    db.sessions = db.sessions.filter((session) => session.userId !== user.id || session.tokenHash === currentHash);
+    const oldSession = sessionForToken(parseCookies(req)[COOKIE_NAME]);
+    const oldTimezone = oldSession ? oldSession.timezone || "" : "";
+    /* Changing the password ends every old session and gives this device a fresh session and CSRF token. */
+    db.sessions = db.sessions.filter((session) => session.userId !== user.id);
     db.passwordResets = db.passwordResets.filter((row) => row.userId !== user.id);
     db.reviewerLogins = (Array.isArray(db.reviewerLogins) ? db.reviewerLogins : []).filter((row) => row && row.userId !== user.id);
+    const token = createSession(user, req, oldTimezone, { silent: true });
     notifyUser(user.id, {
       kind: "security",
       title: "Password changed",
@@ -5112,7 +9210,7 @@ async function handleApi(req, res, url) {
       href: "#account"
     });
     saveDB();
-    sendJSON(req, res, 200, { ...meState(user), message: "Password updated. You are still signed in on this device." });
+    sendJSON(req, res, 200, { ...meState(user), csrfToken: csrfForToken(token), message: "Password updated. You are still signed in on this device." }, { "Set-Cookie": sessionCookie(req, user, token) });
     return;
   }
 
@@ -5169,6 +9267,10 @@ async function handleApi(req, res, url) {
     const approvedIds = new Set(ownedSubmissions.filter((sub) => sub.status === "approved").map((sub) => `c-${sub.ref.toLowerCase()}`));
     const removedPublished = db.published.filter((pub) => removedRefs.has(pub.ref) || approvedIds.has(pub.id));
     const removedStoreIds = new Set(removedPublished.map((pub) => pub.id));
+    for (const item of Array.isArray(db.takenDown) ? db.takenDown : []) {
+      if (item && item.id && (removedRefs.has(item.ref) || removedStoreIds.has(item.id))) removedStoreIds.add(item.id);
+    }
+    const removedMedia = (Array.isArray(db.media) ? db.media : []).filter((row) => row && row.userId === user.id);
     /* Other users who saved one of the removed listings get a notification after the rows are gone. */
     const displacedSaved = db.saved.filter((row) => row.userId !== user.id && removedStoreIds.has(row.extId));
     db.users = db.users.filter((item) => item.id !== user.id);
@@ -5180,13 +9282,53 @@ async function handleApi(req, res, url) {
     db.published = db.published.filter((pub) => !removedRefs.has(pub.ref) && !removedStoreIds.has(pub.id));
     db.showcaseRequests = db.showcaseRequests.filter((item) => item.userId !== user.id && !removedRefs.has(item.submissionRef));
     db.telegramLinks = db.telegramLinks.filter((item) => item.userId !== user.id);
-    db.telegramConnected = db.telegramConnected.filter((item) => item.userId !== user.id);
+    db.telegramConnected = db.telegramConnected.filter((item) => item.userId !== user.id && !(item.extId && removedStoreIds.has(item.extId)));
     db.telegramTickets = db.telegramTickets.filter((item) => item.userId !== user.id);
+    db.follows = (Array.isArray(db.follows) ? db.follows : []).filter((item) => item.userId !== user.id && item.builderId !== user.id);
+    const removedReviews = (Array.isArray(db.reviews) ? db.reviews : []).filter((item) => item && (item.userId === user.id || removedStoreIds.has(item.extId)));
+    const removedQuestions = (Array.isArray(db.questions) ? db.questions : []).filter((item) => item && (item.userId === user.id || removedStoreIds.has(item.extId)));
+    const removedFeedback = (Array.isArray(db.listingFeedback) ? db.listingFeedback : []).filter((item) => item && (item.userId === user.id || removedStoreIds.has(item.extId)));
+    const removedReviewIds = new Set(removedReviews.map((item) => item.id).filter(Boolean));
+    const removedQuestionIds = new Set(removedQuestions.map((item) => item.id).filter(Boolean));
+    const removedFeedbackIds = new Set(removedFeedback.map((item) => item.id).filter(Boolean));
+    db.reviews = (Array.isArray(db.reviews) ? db.reviews : []).filter((item) => !removedReviews.includes(item));
+    db.questions = (Array.isArray(db.questions) ? db.questions : []).filter((item) => !removedQuestions.includes(item));
+    db.listingFeedback = (Array.isArray(db.listingFeedback) ? db.listingFeedback : []).filter((item) => !removedFeedback.includes(item));
+    db.collections = (Array.isArray(db.collections) ? db.collections : []).filter((item) => item && item.userId !== user.id);
+    db.builderProfiles = (Array.isArray(db.builderProfiles) ? db.builderProfiles : []).filter((item) => item && item.userId !== user.id);
+    db.takenDown = (Array.isArray(db.takenDown) ? db.takenDown : []).filter((item) => !(item && ((item.ref && removedRefs.has(item.ref)) || removedStoreIds.has(item.id))));
+    db.contentReports = (Array.isArray(db.contentReports) ? db.contentReports : []).filter((item) => {
+      if (!item || item.reporterId === user.id) return false;
+      if (item.extId && removedStoreIds.has(item.extId)) return false;
+      if (item.targetType === "review" && removedReviewIds.has(item.targetId)) return false;
+      if ((item.targetType === "question" || item.targetType === "answer") && removedQuestionIds.has(item.targetId)) return false;
+      if (item.targetType === "feedback" && removedFeedbackIds.has(item.targetId)) return false;
+      return true;
+    });
+    db.listingEdits = (Array.isArray(db.listingEdits) ? db.listingEdits : []).filter((item) => item && item.userId !== user.id && !removedStoreIds.has(item.listingId));
+    db.builderTokens = (Array.isArray(db.builderTokens) ? db.builderTokens : []).filter((item) => item.userId !== user.id);
+    db.installs = (Array.isArray(db.installs) ? db.installs : []).filter((item) => item && item.userId !== user.id && !removedStoreIds.has(item.extId));
+    db.installSessions = (Array.isArray(db.installSessions) ? db.installSessions : []).filter((item) => item && item.userId !== user.id && !removedStoreIds.has(item.extId));
+    db.installConfigs = (Array.isArray(db.installConfigs) ? db.installConfigs : []).filter((item) => item && !removedStoreIds.has(item.extId));
+    db.installUpdates = (Array.isArray(db.installUpdates) ? db.installUpdates : []).filter((item) => item && !removedStoreIds.has(item.extId));
+    db.passkeys = (Array.isArray(db.passkeys) ? db.passkeys : []).filter((item) => item && item.userId !== user.id);
+    (Array.isArray(db.adminApprovals) ? db.adminApprovals : []).forEach((item) => {
+      if (item && (item.requestedBy === user.id || (item.targetId === user.id && item.action === "role"))) removeApprovalFile(item);
+    });
+    db.adminApprovals = (Array.isArray(db.adminApprovals) ? db.adminApprovals : []).filter((item) => item && item.requestedBy !== user.id && !(item.targetId === user.id && item.action === "role"));
+    db.pushSubscriptions = (Array.isArray(db.pushSubscriptions) ? db.pushSubscriptions : []).filter((item) => item.userId !== user.id);
     db.issueReports = (Array.isArray(db.issueReports) ? db.issueReports : []).filter((item) => item.userId !== user.id);
     db.passwordResets = db.passwordResets.filter((item) => item.userId !== user.id);
     db.emailVerifications = db.emailVerifications.filter((item) => item.userId !== user.id);
     db.reviewerLogins = (Array.isArray(db.reviewerLogins) ? db.reviewerLogins : []).filter((item) => item && item.userId !== user.id);
     db.notifications = (Array.isArray(db.notifications) ? db.notifications : []).filter((item) => item.userId !== user.id);
+    const remainingMediaRefs = JSON.stringify({ published: db.published, submissions: db.submissions, takenDown: db.takenDown, showcaseRequests: db.showcaseRequests });
+    const deleteMediaNames = removedMedia.filter((row) => row.filename && !remainingMediaRefs.includes(row.filename)).map((row) => row.filename);
+    if (deleteMediaNames.length) {
+      const deleteMediaSet = new Set(deleteMediaNames);
+      db.media = (Array.isArray(db.media) ? db.media : []).filter((row) => !(row && deleteMediaSet.has(row.filename)));
+      removeMediaFiles(deleteMediaNames);
+    }
     removedStoreIds.forEach((storeId) => { if (db.stats && typeof db.stats === "object") delete db.stats[storeId]; dropCompatFor(storeId); });
     /* Reviewers see a notice in the review queue, and get an email when mail is on. */
     let notice = null;
@@ -5263,23 +9405,7 @@ async function handleApi(req, res, url) {
 
     const link = `${siteBaseURL(req) || `http://localhost:${PORT}`}/?reset=${encodeURIComponent(token)}`;
     const mail = resetEmail(user, link);
-    try {
-      await sendMail({
-        host: MAIL_HOST,
-        port: MAIL_PORT,
-        secure: MAIL_SECURE,
-        user: MAIL_USER,
-        pass: MAIL_PASS,
-        from: MAIL_FROM,
-        to: user.email,
-        subject: "Reset your TeleForge password",
-        text: mail.text,
-        html: mail.html
-      });
-    } catch (error) {
-      /* Keep the public answer the same, so nobody can check which emails have accounts. */
-      console.warn("Password reset email failed:", error.message);
-    }
+    queueMail(mailMessageFor(user, "Reset your TeleForge password", mail.text, mail.html), "Password reset email");
     sendJSON(req, res, 200, generic);
     return;
   }
@@ -5328,21 +9454,20 @@ async function handleApi(req, res, url) {
       return;
     }
     const sessionToken = createSession(user, req, body.timezone);
-    sendJSON(req, res, 200, meState(user), { "Set-Cookie": sessionCookie(req, user, sessionToken) });
+    sendJSON(req, res, 200, { ...meState(user), csrfToken: csrfForToken(sessionToken) }, { "Set-Cookie": sessionCookie(req, user, sessionToken) });
     return;
   }
 
-
   if (pathname === "/api/auth/me" && method === "GET") {
     const user = requireUser(req);
-    sendJSON(req, res, 200, meState(user));
+    sendJSON(req, res, 200, { ...meState(user), csrfToken: ensureSessionCsrf(req) });
     return;
   }
 
   /* ----- Account: saved list and submissions ----- */
   if (pathname === "/api/me" && method === "GET") {
     const user = requireUser(req);
-    sendJSON(req, res, 200, meState(user));
+    sendJSON(req, res, 200, { ...meState(user), csrfToken: ensureSessionCsrf(req) });
     return;
   }
 
@@ -5506,6 +9631,610 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  /* ----- Builder profile bio ----- */
+  if (pathname === "/api/me/profile" && method === "PUT") {
+    const user = requireUser(req);
+    if (!allow(`profile:${user.id}`, 30, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const body = await readJSONBody(req);
+    const bio = cleanText(body.bio, 280);
+    if (!Array.isArray(db.builderProfiles)) db.builderProfiles = [];
+    let row = db.builderProfiles.find((item) => item && item.userId === user.id);
+    if (!row) {
+      row = { userId: user.id, bio, updatedAt: nowISO() };
+      db.builderProfiles.push(row);
+    } else {
+      row.bio = bio;
+      row.updatedAt = nowISO();
+    }
+    saveDB();
+    sendJSON(req, res, 200, { ok: true, profile: builderProfileFor(user.id) });
+    return;
+  }
+
+  /* ----- Named collections of saved extensions, shareable by link ----- */
+  if (pathname === "/api/me/collections" && method === "GET") {
+    const user = requireUser(req);
+    sendJSON(req, res, 200, { collections: collectionsFor(user.id) });
+    return;
+  }
+  if (pathname === "/api/me/collections" && method === "POST") {
+    const user = requireUser(req);
+    if (!allow(`collection:${user.id}`, 40, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const body = await readJSONBody(req);
+    const name = cleanText(body.name, 40);
+    if (name.length < 2) throw fail(400, "Give the collection a name (at least 2 characters).", { name: "Give the collection a name (at least 2 characters)." });
+    if (!Array.isArray(db.collections)) db.collections = [];
+    if (db.collections.filter((row) => row.userId === user.id).length >= 30) throw fail(400, "You have 30 collections. Remove one before you make another.");
+    const stamp = nowISO();
+    db.collections.unshift({ id: newId("col"), userId: user.id, name, shareId: newShareId(), extIds: [], createdAt: stamp, updatedAt: stamp });
+    saveDB();
+    sendJSON(req, res, 201, { ok: true, collections: collectionsFor(user.id) });
+    return;
+  }
+  const socialCollectionEditMatch = pathname.match(/^\/api\/me\/collections\/([^/]+)$/);
+  if (socialCollectionEditMatch && (method === "PATCH" || method === "DELETE")) {
+    const user = requireUser(req);
+    if (!allow(`collection-edit:${user.id}`, 120, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const id = decodeParam(socialCollectionEditMatch[1]);
+    const row = (Array.isArray(db.collections) ? db.collections : []).find((item) => item.id === id && item.userId === user.id);
+    if (!row) throw fail(404, "Collection not found.");
+    if (method === "DELETE") {
+      db.collections = db.collections.filter((item) => item !== row);
+      saveDB();
+      sendJSON(req, res, 200, { ok: true, collections: collectionsFor(user.id) });
+      return;
+    }
+    const body = await readJSONBody(req);
+    if (!Array.isArray(row.extIds)) row.extIds = [];
+    if (body.name !== undefined) {
+      const name = cleanText(body.name, 40);
+      if (name.length < 2) throw fail(400, "Give the collection a name (at least 2 characters).", { name: "Give the collection a name (at least 2 characters)." });
+      row.name = name;
+    }
+    const addExt = typeof body.add === "string" ? body.add : "";
+    const removeExt = typeof body.remove === "string" ? body.remove : "";
+    if (addExt) {
+      if (!EXT_ID_RE.test(addExt)) throw fail(400, "Unknown extension.");
+      if (!db.saved.some((item) => item.userId === user.id && item.extId === addExt)) throw fail(400, "Save the extension first, then add it to a collection.");
+      if (!row.extIds.includes(addExt)) {
+        if (row.extIds.length >= 50) throw fail(400, "This collection is full (50 extensions).");
+        row.extIds.push(addExt);
+      }
+    }
+    if (removeExt) row.extIds = row.extIds.filter((item) => item !== removeExt);
+    row.updatedAt = nowISO();
+    saveDB();
+    sendJSON(req, res, 200, { ok: true, collections: collectionsFor(user.id) });
+    return;
+  }
+
+  /* ----- Connect several saved extensions in one Telegram start ----- */
+  if (pathname === "/api/me/telegram/multi" && method === "POST") {
+    const user = requireUser(req);
+    if (!allow(`multi:${user.id}`, 60, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    if (!TELEGRAM_BOT_TOKEN) throw fail(503, "Telegram is not set up on this server yet.");
+    const body = await readJSONBody(req);
+    const raw = Array.isArray(body.extIds) ? body.extIds : [];
+    const extIds = [];
+    raw.forEach((id) => {
+      if (typeof id === "string" && EXT_ID_RE.test(id) && extensionName(id) && !extIds.includes(id)) extIds.push(id);
+    });
+    if (!extIds.length) throw fail(400, "Choose at least one extension to connect.");
+    if (extIds.length > 10) extIds.length = 10;
+    const now = Date.now();
+    const ticket = newTicket();
+    db.telegramTickets.push({ ticket, userId: user.id, createdAt: now, expiresAt: now + TICKET_TTL, extIds });
+    saveDB();
+    const start = `multi_${ticket}`;
+    sendJSON(req, res, 200, {
+      ok: true,
+      extIds,
+      ticket,
+      expiresAt: new Date(now + TICKET_TTL).toISOString(),
+      url: `https://t.me/${TELEGRAM_BOT}?start=${start}`,
+      deepLink: `tg://resolve?domain=${TELEGRAM_BOT}&start=${start}`
+    });
+    return;
+  }
+
+  /* ----- Builder answers a question on their live listing ----- */
+  const socialAnswerMatch = pathname.match(/^\/api\/me\/questions\/([^/]+)\/answer$/);
+  if (socialAnswerMatch && method === "POST") {
+    const user = requireUser(req);
+    if (!allow(`answer:${user.id}`, 60, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const id = decodeParam(socialAnswerMatch[1]);
+    const body = await readJSONBody(req);
+    const question = await answerListingQuestion(req, user, id, body.text);
+    sendJSON(req, res, 200, { ok: true, question });
+    return;
+  }
+
+  /* ----- Builder posts a new version and release notes for a live listing ----- */
+  const socialReleaseMatch = pathname.match(/^\/api\/me\/listings\/([^/]+)\/releases$/);
+  if (socialReleaseMatch && method === "POST") {
+    const user = requireUser(req);
+    if (!allow(`release:${user.id}`, 20, 60 * 60 * 1000)) throw fail(429, "You can post a few release notes an hour. Wait a little and try again.");
+    const extId = decodeParam(socialReleaseMatch[1]);
+    const body = await readJSONBody(req);
+    const result = await postListingRelease(req, user, extId, body);
+    sendJSON(req, res, 201, { ok: true, ...result });
+    return;
+  }
+
+  /* ----- Builder statistics as a CSV file. Daily rows for each live listing. ----- */
+  if (pathname === "/api/me/stats.csv" && method === "GET") {
+    const user = requireUser(req);
+    const csvCell = (value) => `"${String(value == null ? "" : value).replace(/"/g, '""')}"`;
+    const rows = ["listing,id,date,views,adds,connects"];
+    statsForUser(user.id).forEach((listing) => {
+      listing.daily.forEach((day) => {
+        rows.push([csvCell(listing.name), listing.id, day.date, day.views, day.adds, day.connects || 0].join(","));
+      });
+    });
+    const body = rows.join("\n") + "\n";
+    res.writeHead(200, baseHeaders({
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": 'attachment; filename="teleforge-statistics.csv"',
+      "Cache-Control": "no-store",
+      "Content-Length": Buffer.byteLength(body)
+    }));
+    res.end(body);
+    return;
+  }
+
+  /* ----- Email and phone notification settings ----- */
+  if (pathname === "/api/me/notification-settings" && method === "GET") {
+    const user = requireUser(req);
+    sendJSON(req, res, 200, { settings: notifyPrefsFor(user.id), pushSubscriptions: pushSubscriptionCount(user.id) });
+    return;
+  }
+  if (pathname === "/api/me/notification-settings" && method === "PUT") {
+    const user = requireUser(req);
+    if (!allow(`notify-prefs:${user.id}`, 30, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const body = await readJSONBody(req);
+    const current = notifyPrefsFor(user.id);
+    const next = {};
+    NOTIFY_PREF_KEYS.forEach((key) => { next[key] = typeof body[key] === "boolean" ? body[key] : current[key]; });
+    user.notifyPrefs = next;
+    saveDB();
+    sendJSON(req, res, 200, { ok: true, settings: next, pushSubscriptions: pushSubscriptionCount(user.id) });
+    return;
+  }
+
+  /* ----- Builder API tokens: scoped, expiring, shown once, with last use and address ----- */
+  if (pathname === "/api/me/api-token" && method === "GET") {
+    const user = requireUser(req);
+    sendJSON(req, res, 200, builderTokenStatus(user.id));
+    return;
+  }
+  if (pathname === "/api/me/api-token" && method === "POST") {
+    const user = requireUser(req);
+    if (!allow(`api-token:${user.id}`, 10, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const body = await readJSONBody(req);
+    const scopes = cleanTokenScopes(body.scopes);
+    const days = body.expiresInDays === undefined ? BUILDER_TOKEN_DEFAULT_DAYS : Number(body.expiresInDays);
+    if (!Number.isInteger(days) || days < 1 || days > 365) throw fail(400, "Choose an expiry between 1 and 365 days.");
+    if (!Array.isArray(db.builderTokens)) db.builderTokens = [];
+    const active = db.builderTokens.filter((row) => row && row.userId === user.id && !tokenIsExpired(row));
+    if (active.length >= BUILDER_TOKEN_MAX_ACTIVE) throw fail(400, `This account has ${BUILDER_TOKEN_MAX_ACTIVE} active tokens. Revoke one first.`);
+    const token = newBuilderToken();
+    const now = Date.now();
+    db.builderTokens.push({
+      id: newId("btk"),
+      userId: user.id,
+      tokenHash: sha256(token),
+      prefix: token.slice(0, 9),
+      label: cleanText(body.label, 40) || "API token",
+      scopes,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + days * 24 * 60 * 60 * 1000).toISOString(),
+      lastUsedAt: null,
+      lastIp: ""
+    });
+    saveDB();
+    emailSecurityAlert(user, "New builder API token created", [
+      `Label: ${cleanText(body.label, 40) || "API token"}`,
+      `Scopes: ${scopes.join(", ")}`,
+      `Expires: ${days} day${days === 1 ? "" : "s"}`,
+      `Address: ${clientIP(req)}`,
+      "",
+      "If you did not make this token, revoke it in your account settings and change your password."
+    ].join("\n"));
+    sendJSON(req, res, 201, { ...builderTokenStatus(user.id), token });
+    return;
+  }
+  if (pathname === "/api/me/api-token" && method === "DELETE") {
+    const user = requireUser(req);
+    db.builderTokens = (Array.isArray(db.builderTokens) ? db.builderTokens : []).filter((row) => row.userId !== user.id);
+    saveDB();
+    sendJSON(req, res, 200, { ...builderTokenStatus(user.id), revoked: true });
+    return;
+  }
+  const apiTokenDeleteMatch = pathname.match(/^\/api\/me\/api-tokens\/([^/]+)$/);
+  if (apiTokenDeleteMatch && method === "DELETE") {
+    const user = requireUser(req);
+    const id = decodeParam(apiTokenDeleteMatch[1]);
+    const rows = Array.isArray(db.builderTokens) ? db.builderTokens : [];
+    const row = rows.find((item) => item && item.userId === user.id && item.id === id);
+    if (!row) throw fail(404, "API token not found.");
+    db.builderTokens = rows.filter((item) => item !== row);
+    saveDB();
+    sendJSON(req, res, 200, { ...builderTokenStatus(user.id), revoked: true });
+    return;
+  }
+
+  /* ----- Follow a builder for new listings and releases ----- */
+  const followMatch = pathname.match(/^\/api\/me\/builders\/([^/]+)\/follow$/);
+  if (followMatch && (method === "POST" || method === "DELETE")) {
+    const user = requireUser(req);
+    if (!allow(`follow:${user.id}`, 60, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const builderId = decodeParam(followMatch[1]);
+    const builder = db.users.find((item) => item.id === builderId && !item.suspended);
+    if (!builder) throw fail(404, "Builder not found.");
+    if (builder.id === user.id) throw fail(400, "You cannot follow your own builder page.");
+    if (!Array.isArray(db.follows)) db.follows = [];
+    if (method === "POST") {
+      if (!db.follows.some((row) => row.userId === user.id && row.builderId === builder.id)) {
+        db.follows.push({ userId: user.id, builderId: builder.id, createdAt: nowISO() });
+      }
+    } else {
+      db.follows = db.follows.filter((row) => !(row.userId === user.id && row.builderId === builder.id));
+    }
+    saveDB();
+    sendJSON(req, res, 200, {
+      ok: true,
+      following: method === "POST",
+      followers: followerIdsFor(builder.id).length,
+      followingIds: followingIdsFor(user.id)
+    });
+    return;
+  }
+
+  /* ----- Web push: key, subscribe, unsubscribe ----- */
+  if (pathname === "/api/push/key" && method === "GET") {
+    const keys = ensureVapidKeysForStore();
+    sendJSON(req, res, 200, { enabled: true, publicKey: keys.publicKey });
+    return;
+  }
+  if (pathname === "/api/me/push/subscribe" && method === "POST") {
+    const user = requireUser(req);
+    if (!allow(`push-sub:${user.id}`, 30, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const body = await readJSONBody(req);
+    const input = body && body.subscription && typeof body.subscription === "object" ? body.subscription : {};
+    const endpoint = typeof input.endpoint === "string" ? input.endpoint.trim() : "";
+    const keys = input.keys && typeof input.keys === "object" ? input.keys : {};
+    const p256dh = typeof keys.p256dh === "string" ? keys.p256dh.trim() : "";
+    const auth = typeof keys.auth === "string" ? keys.auth.trim() : "";
+    if (endpoint.length > 800 || !allowedPushEndpoint(endpoint)) {
+      throw fail(400, "This push subscription is not valid.");
+    }
+    if (!/^[A-Za-z0-9_-]{80,120}$/.test(p256dh) || !/^[A-Za-z0-9_-]{16,40}$/.test(auth)) {
+      throw fail(400, "This push subscription is not valid.");
+    }
+    if (!Array.isArray(db.pushSubscriptions)) db.pushSubscriptions = [];
+    const existing = db.pushSubscriptions.find((row) => row && row.userId === user.id && row.endpoint === endpoint);
+    if (existing) {
+      existing.p256dh = p256dh;
+      existing.auth = auth;
+      existing.updatedAt = nowISO();
+    } else {
+      if (pushSubscriptionCount(user.id) >= PUSH_SUBSCRIPTION_LIMIT) {
+        throw fail(400, `This account already has ${PUSH_SUBSCRIPTION_LIMIT} push devices. Turn one off first.`);
+      }
+      db.pushSubscriptions.push({ id: newId("psh"), userId: user.id, endpoint, p256dh, auth, createdAt: nowISO(), userAgent: cleanText(req.headers["user-agent"] || "", 120) });
+    }
+    saveDB();
+    sendJSON(req, res, 200, { ok: true, pushSubscriptions: pushSubscriptionCount(user.id) });
+    return;
+  }
+  if (pathname === "/api/me/push/unsubscribe" && method === "POST") {
+    const user = requireUser(req);
+    const body = await readJSONBody(req);
+    const endpoint = typeof body.endpoint === "string" ? body.endpoint.trim() : "";
+    db.pushSubscriptions = (Array.isArray(db.pushSubscriptions) ? db.pushSubscriptions : [])
+      .filter((row) => !(row && row.userId === user.id && (!endpoint || row.endpoint === endpoint)));
+    saveDB();
+    sendJSON(req, res, 200, { ok: true, pushSubscriptions: pushSubscriptionCount(user.id) });
+    return;
+  }
+
+  /* ----- Builder sends a text edit for a live listing to the review queue ----- */
+  const listingEditMatch = pathname.match(/^\/api\/me\/listings\/([^/]+)\/edit$/);
+  if (listingEditMatch && method === "POST") {
+    const user = requireUser(req);
+    if (!allow(`listing-edit:${user.id}`, 20, 60 * 60 * 1000)) throw fail(429, "You sent many listing edits in the last hour. Wait a little and try again.");
+    const listingId = decodeParam(listingEditMatch[1]);
+    const live = db.published.find((item) => item.id === listingId);
+    if (!live) throw fail(404, "That listing is not live.");
+    if (pubOwnerId(live) !== user.id) throw fail(403, "Only the builder of this listing can send an edit.");
+    if (!Array.isArray(db.listingEdits)) db.listingEdits = [];
+    if (db.listingEdits.some((edit) => edit.listingId === listingId && edit.status === "pending")) {
+      throw fail(409, "You already sent an edit for this listing. Wait for the review team to check it.");
+    }
+    const body = await readJSONBody(req);
+    const owner = db.submissions.find((sub) => sub.ref === live.ref) || {};
+    const payload = {
+      name: body.name !== undefined ? body.name : live.name,
+      category: body.category !== undefined ? body.category : live.category,
+      pitch: body.pitch !== undefined ? body.pitch : live.pitch,
+      link: body.link !== undefined ? body.link : live.link,
+      email: body.email !== undefined ? body.email : (owner.email || user.email),
+      privacy: body.privacy !== undefined ? body.privacy : live.privacy,
+      notes: body.notes !== undefined ? body.notes : (owner.notes || ""),
+      worksIn: body.worksIn !== undefined ? body.worksIn : (live.worksIn || [])
+    };
+    const { errors, clean } = validateSubmission({ ...payload, media: [], checklist: [], methods: [], clients: [] }, { userId: user.id, isAdmin: user.role === "admin" });
+    if (Object.keys(errors).length) throw fail(400, Object.values(errors)[0], errors);
+    const proposed = { name: clean.name, category: clean.category, pitch: clean.pitch, link: clean.link, email: clean.email, privacy: clean.privacy, worksIn: clean.worksIn, notes: clean.notes };
+    const previous = {
+      name: live.name || "",
+      category: live.category || "",
+      pitch: live.pitch || "",
+      link: live.link || "",
+      email: owner.email || "",
+      privacy: live.privacy || "",
+      worksIn: Array.isArray(live.worksIn) ? live.worksIn : [],
+      notes: owner.notes || ""
+    };
+    const scan = await runScanJob({ ...proposed, media: live.media });
+    const probe = { ref: live.ref || live.id, ...proposed, media: live.media, status: "pending" };
+    const settings = ensureEngineSettings();
+    const others = [];
+    db.published.forEach((pub) => {
+      if (pub.id !== live.id && pub.ref !== live.ref) others.push({ name: pub.name || "", link: pub.link || "", live: true });
+    });
+    db.submissions.forEach((sub) => {
+      if (sub.ref !== live.ref && sub.status !== "rejected") others.push({ name: sub.name || "", link: sub.link || "", live: sub.status === "approved" });
+    });
+    const started = Date.now();
+    const report = evaluateSubmission(probe, { others, settings });
+    report.durationMs = Math.max(0, Date.now() - started);
+    report.ruleDecision = report.decision;
+    report.ai = null;
+    report.auto = false;
+    const stamp = nowISO();
+    const edit = {
+      ref: makeRef(),
+      submissionRef: live.ref || "",
+      listingId: live.id,
+      userId: user.id,
+      builderName: user.name || "",
+      builderEmail: user.email || "",
+      proposed,
+      previous,
+      scan,
+      engine: report,
+      status: "pending",
+      reviewNote: "",
+      createdAt: stamp,
+      updatedAt: null,
+      reviewedAt: null,
+      reviewedBy: null
+    };
+    db.listingEdits.unshift(edit);
+    notifyAdmins({
+      kind: "review",
+      title: "Listing edit waiting for review",
+      body: `${live.name}: ${user.name || "Builder"} sent new text and links. Engine score ${Number(report.score) || 0}/100.`,
+      href: "#admin"
+    });
+    saveDB();
+    sendJSON(req, res, 201, { ok: true, edit: publicListingEdit(edit), listingEdits: listingEditsFor(user.id) });
+    return;
+  }
+
+  /* ----- Builder proves they control the bot in the listing link with a one-time token check ----- */
+  const verifyBotMatch = pathname.match(/^\/api\/me\/listings\/([^/]+)\/verify-bot$/);
+  if (verifyBotMatch && method === "POST") {
+    const user = requireUser(req);
+    if (!allow(`verify-bot:${user.id}`, 10, 60 * 60 * 1000)) throw fail(429, "Too many bot checks. Wait a little and try again.");
+    const listingId = decodeParam(verifyBotMatch[1]);
+    const live = db.published.find((item) => item.id === listingId);
+    if (!live) throw fail(404, "That listing is not live.");
+    if (pubOwnerId(live) !== user.id) throw fail(403, "Only the builder of this listing can verify its bot.");
+    const body = await readJSONBody(req);
+    const token = typeof body.token === "string" ? body.token.trim() : "";
+    if (token.length > 200 || !/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) {
+      throw fail(400, "Paste the full bot token from BotFather, with the number and colon at the start.");
+    }
+    const linkMatch = /^(?:https?:\/\/)?(?:t\.me|telegram\.me)\/([A-Za-z0-9_]{4,32})(?:[/?#]|$)/i.exec(String(live.link || "").trim());
+    if (!linkMatch) throw fail(400, "This listing link is not a t.me bot link, so there is no bot to verify.");
+    const expected = linkMatch[1];
+    const check = await telegramCallWithToken(token, "getMe");
+    if (!check.ok) {
+      const description = String(check.description || "");
+      const hint = /unauthorized|not found/i.test(description)
+        ? "Telegram rejected that token. Copy it again from BotFather."
+        : /fetch failed|timeout|timed out|aborted|network/i.test(description)
+          ? "Could not reach Telegram from this server. Try again in a moment."
+          : "Telegram did not answer with bot details.";
+      throw fail(400, hint);
+    }
+    const bot = check.result || {};
+    const username = String(bot.username || "").replace(/^@/, "");
+    if (!username || username.toLowerCase() !== expected.toLowerCase()) {
+      throw fail(400, `That token belongs to @${username || "unknown bot"}, but your listing link points to @${expected}.`);
+    }
+    live.botVerified = {
+      username,
+      name: [bot.first_name, bot.last_name].filter(Boolean).join(" ").trim(),
+      verifiedAt: nowISO()
+    };
+    saveDB();
+    sendJSON(req, res, 200, { ok: true, verified: true, botVerified: live.botVerified });
+    return;
+  }
+
+  /* ----- Report a review, question, or answer ----- */
+  const contentReportMatch = pathname.match(/^\/api\/extensions\/([^/]+)\/reports$/);
+  if (contentReportMatch && method === "POST") {
+    if (!allow(`content-report:${clientIP(req)}`, 20, 10 * 60 * 1000)) throw fail(429, "Too many reports from this connection. Wait a few minutes and try again.");
+    const extId = decodeParam(contentReportMatch[1]);
+    if (!EXT_ID_RE.test(extId)) throw fail(400, "Unknown extension.");
+    const user = sessionUser(req);
+    const body = await readJSONBody(req);
+    const targetType = ["review", "question", "answer"].includes(body.targetType) ? body.targetType : "";
+    const targetId = cleanText(body.targetId, 80);
+    const note = cleanText(body.note, 300);
+    if (!targetType || !targetId) throw fail(400, "Choose something to report.");
+    let exists = false;
+    if (targetType === "review") {
+      exists = (Array.isArray(db.reviews) ? db.reviews : []).some((row) => row.id === targetId && row.extId === extId && contentVisible(row));
+    } else {
+      const row = (Array.isArray(db.questions) ? db.questions : []).find((item) => item.id === targetId && item.extId === extId && contentVisible(item));
+      exists = Boolean(row) && (targetType === "question" || Boolean(visibleAnswer(row)));
+    }
+    if (!exists) throw fail(404, "That text is not on this listing any more.");
+    if (!Array.isArray(db.contentReports)) db.contentReports = [];
+    const reporterKey = user ? `user:${user.id}` : `ip:${clientIP(req)}`;
+    const duplicate = db.contentReports.some((row) => row.status === "open" && row.targetType === targetType && row.targetId === targetId && row.reporterKey === reporterKey);
+    if (!duplicate) {
+      db.contentReports.unshift({
+        id: newId("cr"),
+        targetType,
+        targetId,
+        extId,
+        note,
+        reporterId: user ? user.id : "",
+        reporterName: user ? user.name : "Visitor",
+        reporterKey,
+        status: "open",
+        createdAt: nowISO()
+      });
+      if (db.contentReports.length > 1000) db.contentReports.length = 1000;
+      notifyAdmins({
+        kind: "report",
+        title: `A visitor reported a ${targetType} on ${extensionName(extId) || extId}`,
+        body: note || "No note added.",
+        href: "#admin-panel-community"
+      });
+      saveDB();
+    }
+    sendJSON(req, res, 201, { ok: true, message: "Report sent to the TeleForge reviewers." });
+    return;
+  }
+
+  /* ----- Admin community moderation: reports, reviews, questions, answers, votes ----- */
+  if (pathname === "/api/admin/community" && method === "GET") {
+    requireAdmin(req);
+    sendJSON(req, res, 200, communityAdminView());
+    return;
+  }
+  if (pathname === "/api/admin/community/moderate" && method === "POST") {
+    const admin = requireAdmin(req);
+    if (!allow(`moderate:${admin.id}`, 240, 60 * 60 * 1000)) throw fail(429, "Slow down. Too many moderation actions in the last hour.");
+    const body = await readJSONBody(req);
+    const targetType = String(body.targetType || "");
+    const targetId = cleanText(body.targetId, 80);
+    const action = String(body.action || "");
+    const note = cleanText(body.note, 300);
+    if (targetType === "report") {
+      if (action !== "dismiss") throw fail(400, "Choose dismiss for a report.");
+      const report = (Array.isArray(db.contentReports) ? db.contentReports : []).find((row) => row && row.id === targetId);
+      if (!report) throw fail(404, "Report not found.");
+      report.status = "dismissed";
+      report.resolvedBy = admin.email;
+      report.resolvedAt = nowISO();
+      logAdmin(admin, "moderate", "Dismissed a visitor content report");
+      saveDB();
+      sendJSON(req, res, 200, communityAdminView());
+      return;
+    }
+    if (!["review", "question", "answer", "feedback"].includes(targetType)) throw fail(400, "Unknown content type.");
+    if (!["hide", "remove", "restore"].includes(action)) throw fail(400, "Choose hide, remove, or restore.");
+    let row = null;
+    let target = null;
+    let extId = "";
+    if (targetType === "review") {
+      row = (Array.isArray(db.reviews) ? db.reviews : []).find((item) => item && item.id === targetId);
+      target = row;
+      extId = row && row.extId;
+    } else if (targetType === "question") {
+      row = (Array.isArray(db.questions) ? db.questions : []).find((item) => item && item.id === targetId);
+      target = row;
+      extId = row && row.extId;
+    } else if (targetType === "answer") {
+      row = (Array.isArray(db.questions) ? db.questions : []).find((item) => item && item.id === targetId);
+      target = row && row.answer && typeof row.answer === "object" ? row.answer : null;
+      extId = row && row.extId;
+    } else {
+      row = (Array.isArray(db.listingFeedback) ? db.listingFeedback : []).find((item) => item && item.id === targetId);
+      target = row;
+      extId = row && row.extId;
+    }
+    if (!target) throw fail(404, "Content not found.");
+    setContentModeration(target, action, admin.email, note);
+    if (action !== "restore") {
+      const authorId = moderationAuthorId(targetType, row);
+      if (authorId && db.users.some((item) => item.id === authorId)) {
+        const kindWord = targetType === "review" ? "review" : targetType === "feedback" ? "vote or report" : targetType === "answer" ? "answer" : "question";
+        notifyUser(authorId, {
+          kind: "moderation",
+          title: `Your ${kindWord} was ${action === "remove" ? "removed" : "hidden"}`,
+          body: note ? `Reviewer note: ${note}` : `A reviewer ${action === "remove" ? "removed" : "hid"} your ${kindWord}. It no longer shows on the listing.`,
+          href: extId ? `#/extension/${extId}` : "#browse"
+        });
+      }
+      (Array.isArray(db.contentReports) ? db.contentReports : []).forEach((report) => {
+        if (report.status === "open" && report.targetType === targetType && report.targetId === targetId) {
+          report.status = "resolved";
+          report.resolvedBy = admin.email;
+          report.resolvedAt = nowISO();
+        }
+      });
+    }
+    logAdmin(admin, "moderate", `${action === "restore" ? "Restored" : action === "hide" ? "Hid" : "Removed"} a ${targetType} on ${extensionName(extId) || extId || "a listing"}${note ? `: ${note}` : ""}`);
+    saveDB();
+    sendJSON(req, res, 200, communityAdminView());
+    return;
+  }
+
+  /* ----- Builder API with a Bearer token (scripts and deploy tools) ----- */
+  if (pathname === "/api/builder/releases" && method === "POST") {
+    const { user } = requireBuilderToken(req, "releases:write");
+    if (!allow(`api-release:${user.id}`, 60, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const body = await readJSONBody(req);
+    const listingId = cleanText(body.listingId, 80);
+    if (!listingId) throw fail(400, "Add listingId to the request.");
+    const result = await postListingRelease(req, user, listingId, body);
+    sendJSON(req, res, 201, { ok: true, ...result });
+    return;
+  }
+  if (pathname === "/api/builder/questions" && method === "GET") {
+    const { user } = requireBuilderToken(req, "questions:read");
+    const listings = builderListingsFor(user.id);
+    const ids = new Set(listings.map((pub) => pub.id));
+    const base = siteBaseURL(req) || "";
+    const rows = [];
+    (Array.isArray(db.questions) ? db.questions : []).forEach((question) => {
+      if (!question || !ids.has(question.extId) || !contentVisible(question) || visibleAnswer(question)) return;
+      rows.push({
+        id: question.id || "",
+        listingId: question.extId || "",
+        listingName: extensionName(question.extId) || question.extId || "Listing",
+        name: question.name || "A visitor",
+        text: question.text || "",
+        createdAt: question.createdAt || "",
+        url: base ? `${base}/extension/${question.extId}` : ""
+      });
+    });
+    rows.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    sendJSON(req, res, 200, {
+      listings: listings.map((pub) => ({ id: pub.id, name: pub.name || "" })),
+      questions: rows.slice(0, 100)
+    });
+    return;
+  }
+  const builderAnswerMatch = pathname.match(/^\/api\/builder\/questions\/([^/]+)\/answer$/);
+  if (builderAnswerMatch && method === "POST") {
+    const { user } = requireBuilderToken(req, "questions:write");
+    if (!allow(`api-answer:${user.id}`, 120, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const body = await readJSONBody(req);
+    const question = await answerListingQuestion(req, user, decodeParam(builderAnswerMatch[1]), body.text);
+    sendJSON(req, res, 200, { ok: true, question });
+    return;
+  }
+
   /* ----- Account notifications ----- */
   if (pathname === "/api/me/notifications" && method === "GET") {
     const user = requireUser(req);
@@ -5568,7 +10297,7 @@ async function handleApi(req, res, url) {
       builderName: user.name,
       builderEmail: user.email,
       ...clean,
-      scan: scanListing(clean),
+      scan: await runScanJob(clean),
       status: "pending",
       reviewNote: "",
       createdAt: nowISO(),
@@ -5755,12 +10484,15 @@ async function handleApi(req, res, url) {
     if (submission.status === "rejected") {
       throw fail(409, "This submission was not accepted. Send a new one instead.");
     }
+    if (!allow(`submission-resubmit:${user.id}`, 10, 60 * 60 * 1000)) {
+      throw fail(429, "You sent many submission changes in the last hour. Wait a little and try again.");
+    }
     const body = await readJSONBody(req);
     const { errors, clean } = validateSubmission(body, { userId: user.id, isAdmin: user.role === "admin", existing: mediaFilenames(submission.media) });
     if (Object.keys(errors).length) throw fail(400, Object.values(errors)[0], errors);
     Object.assign(submission, clean, {
       name: clean.name,
-      scan: scanListing(clean),
+      scan: await runScanJob(clean),
       status: "pending",
       reviewNote: "",
       updatedAt: nowISO(),
@@ -5809,9 +10541,60 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (pathname === "/api/admin/monitoring" && method === "GET") {
+    requireAdmin(req);
+    sendJSON(req, res, 200, monitoringAdminView());
+    return;
+  }
+
+  if (pathname === "/api/admin/monitoring/check" && method === "POST") {
+    const admin = requireAdmin(req);
+    if (!allow(`admin-monitor-check:${admin.id}`, 60, 60 * 60 * 1000)) throw fail(429, "Slow down. Too many health checks in the last hour.");
+    const body = await readJSONBody(req).catch(() => ({}));
+    const kinds = Array.isArray(body.kinds) ? body.kinds.map(String) : undefined;
+    const monitoring = await runMonitoringTick({ force: true, kinds });
+    logAdmin(admin, "monitoring-check", `Ran health checks from ${clientIP(req)}`);
+    saveDB();
+    sendJSON(req, res, 200, { ok: true, monitoring });
+    return;
+  }
+
+  if (pathname === "/api/admin/monitoring/maintenance" && method === "POST") {
+    const admin = requireAdmin(req);
+    if (!allow(`admin-monitor-maint:${admin.id}`, 30, 10 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    const body = await readJSONBody(req);
+    const m = ensureMonitoring();
+    const cancel = body.cancel === true || body.active === false || Number(body.minutes) === 0;
+    if (cancel) {
+      m.maintenance = { until: "", reason: "", setAt: nowISO(), setBy: admin.email || admin.id };
+      logAdmin(admin, "monitoring-maintenance", `Ended planned maintenance pause from ${clientIP(req)}`);
+    } else {
+      const minutes = Math.max(1, Math.min(10080, Math.floor(Number(body.minutes) || Number(body.hours) * 60 || 0)));
+      if (!minutes) throw fail(400, "Enter how long alerts should pause, from 1 minute to 7 days.");
+      const until = new Date(Date.now() + minutes * 60000).toISOString();
+      m.maintenance = {
+        until,
+        reason: cleanText(body.reason || "Planned maintenance", 120),
+        setAt: nowISO(),
+        setBy: admin.email || admin.id
+      };
+      logAdmin(admin, "monitoring-maintenance", `Paused health alerts until ${until} for: ${m.maintenance.reason}`);
+    }
+    saveDB();
+    sendJSON(req, res, 200, { ok: true, monitoring: monitoringAdminView() });
+    return;
+  }
+
   /* A reviewer downloads the store database and all uploaded media as a .tar backup archive. `?format=json` keeps the older JSON download. */
   if (pathname === "/api/admin/backup" && method === "GET") {
-    requireAdmin(req);
+    const admin = requireAdmin(req);
+    if (!allow(`backup-download:${admin.id}`, 30, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    /* A backup holds account data, so the reviewer must enter the password again for every download. */
+    checkReviewerPassword(admin, req.headers["x-confirm-password"], "download the backup", "backup-confirm");
+    const format = url.searchParams.get("format") === "json" ? "json" : "tar";
+    logAdmin(admin, "backup-download", `Downloaded the store backup (${format}) from ${clientIP(req)}`);
+    saveDB();
+    emailAdminsAlert(admin.id, "Store backup downloaded", `${admin.email} downloaded a store backup (${format}) from ${clientIP(req)} at ${nowISO()}.`);
     const iso = new Date().toISOString().slice(0, 16);
     const stamp = `${iso.slice(0, 10).replace(/-/g, "")}-${iso.slice(11, 16).replace(":", "")}`;
     if (url.searchParams.get("format") === "json") {
@@ -5843,38 +10626,15 @@ async function handleApi(req, res, url) {
   if (pathname === "/api/admin/restore/preview" && method === "POST") {
     const admin = requireAdmin(req);
     if (!allow(`admin-restore-preview:${admin.id}`, 60, 60 * 60 * 1000)) throw fail(429, "Slow down. Too many restore previews in the last hour.");
-    const contentType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
-    const isArchive = contentType === "application/x-tar" || contentType === "application/tar" || contentType === "application/octet-stream";
-    let workDir = "";
-    let mediaEntries = null;
-    let raw = null;
+    let upload;
     try {
-      if (isArchive) {
-        fs.mkdirSync(BACKUP_DIR, { recursive: true });
-        workDir = fs.mkdtempSync(path.join(BACKUP_DIR, ".preview-"));
-        const archivePath = path.join(workDir, "upload.tar");
-        await saveArchiveUpload(req, archivePath, BACKUP_ARCHIVE_LIMIT);
-        const extracted = await extractBackupArchive(archivePath, workDir);
-        raw = extracted.raw;
-        mediaEntries = extracted.media;
-        fs.rmSync(archivePath, { force: true });
-      } else {
-        let body;
-        try {
-          body = await readJSONBody(req, RESTORE_BODY_LIMIT);
-        } catch (error) {
-          if (error.status === 413) throw fail(413, "The backup file is too large. The limit is 12 MB.");
-          throw error;
-        }
-        raw = isPlainObject(body.backup) ? body.backup : null;
-      }
-      const problem = restoreBackupProblem(raw);
+      upload = await readRestoreUpload(req, admin);
+      const problem = restoreBackupProblem(upload.raw);
       if (problem) throw fail(400, problem);
-      const preview = await buildRestorePreview(raw, mediaEntries, admin);
-      sendJSON(req, res, 200, preview);
+      sendJSON(req, res, 200, await buildRestorePreview(upload.raw, upload.isArchive ? upload.mediaEntries : null, admin));
       return;
     } finally {
-      if (workDir) fs.rmSync(workDir, { recursive: true, force: true });
+      if (upload && upload.workDir) fs.rmSync(upload.workDir, { recursive: true, force: true });
     }
   }
 
@@ -5882,97 +10642,33 @@ async function handleApi(req, res, url) {
   if (pathname === "/api/admin/restore" && method === "POST") {
     const admin = requireAdmin(req);
     if (!allow(`admin-restore:${admin.id}`, 12, 60 * 60 * 1000)) throw fail(429, "Slow down. Too many restore actions in the last hour.");
-    const contentType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
-    const isArchive = contentType === "application/x-tar" || contentType === "application/tar" || contentType === "application/octet-stream";
-    const headerPassword = String(req.headers["x-confirm-password"] || "");
-    /* Ask for the password again before the live store is replaced. Archive uploads send it in a header. */
-    if (isArchive) checkReviewerPassword(admin, headerPassword, "restore the store", "restore-confirm");
-    let workDir = "";
-    let mediaEntries = [];
-    let raw = null;
+    let upload;
     try {
-      if (isArchive) {
-        fs.mkdirSync(BACKUP_DIR, { recursive: true });
-        workDir = fs.mkdtempSync(path.join(BACKUP_DIR, ".restore-"));
-        const archivePath = path.join(workDir, "upload.tar");
-        await saveArchiveUpload(req, archivePath, BACKUP_ARCHIVE_LIMIT);
-        const extracted = await extractBackupArchive(archivePath, workDir);
-        raw = extracted.raw;
-        mediaEntries = extracted.media;
-        fs.rmSync(archivePath, { force: true });
-      } else {
-        let body;
-        try {
-          body = await readJSONBody(req, RESTORE_BODY_LIMIT);
-        } catch (error) {
-          if (error.status === 413) throw fail(413, "The backup file is too large. The limit is 12 MB.");
-          throw error;
-        }
-        checkReviewerPassword(
-          admin,
-          body.confirmPassword != null ? body.confirmPassword : headerPassword,
-          "restore the store",
-          "restore-confirm"
-        );
-        raw = isPlainObject(body.backup) ? body.backup : null;
-      }
-      const problem = restoreBackupProblem(raw);
+      /* Ask for the password again before the live store is replaced. Archive uploads send it in a header. */
+      upload = await readRestoreUpload(req, admin, { requirePassword: true });
+      const problem = restoreBackupProblem(upload.raw);
       if (problem) throw fail(400, problem);
 
-      const previous = JSON.parse(JSON.stringify(db));
-      const token = parseCookies(req)[COOKIE_NAME];
-      const tokenHash = token ? sha256(token) : "";
-      /* Copy only known database keys. Unknown keys and legacy prototype keys are dropped. */
-      const restored = emptyDB();
-      for (const key of Object.keys(restored)) {
-        if (Object.prototype.hasOwnProperty.call(raw, key)) restored[key] = raw[key];
+      /* With two or more active reviewers, a restore waits for another reviewer to approve it. */
+      if (activeAdminCount() >= 2) {
+        const approval = nextAdminApproval(admin, {
+          action: "restore",
+          targetId: "store",
+          targetLabel: "Store database",
+          summary: `Restore store backup: ${upload.raw.users.length} accounts, ${Array.isArray(upload.raw.published) ? upload.raw.published.length : 0} live listings`
+        }, "A backup restore is already waiting for another reviewer.");
+        storeApprovalBackup(approval, upload);
+        saveDB();
+        sendJSON(req, res, 202, pendingApprovalBody(approval, adminPanelView(), "Backup restore sent to another reviewer for approval."));
+        return;
       }
-      for (const [key] of RESTORE_ARRAY_KEYS) {
-        if (!Array.isArray(restored[key])) restored[key] = [];
-      }
-      for (const [key] of RESTORE_OBJECT_KEYS) {
-        if (!isPlainObject(restored[key])) restored[key] = emptyDB()[key];
-      }
-      if (typeof restored.signingKey !== "string") restored.signingKey = "";
-      /* Accounts made before email verification existed count as verified. */
-      for (const user of restored.users) {
-        if (isPlainObject(user) && typeof user.emailVerifiedAt === "undefined") user.emailVerifiedAt = user.createdAt || nowISO();
-      }
-      /* Keep the reviewer who pressed Restore able to check the result and undo it. */
-      let me = restored.users.find((user) => isPlainObject(user) && (user.id === admin.id || String(user.email).toLowerCase() === String(admin.email).toLowerCase()));
-      if (me) {
-        me.role = "admin";
-        me.suspended = false;
-      } else {
-        const mine = previous.users.find((user) => isPlainObject(user) && (user.id === admin.id || user.email === admin.email));
-        if (mine) {
-          me = { ...mine, role: "admin", suspended: false };
-          restored.users.push(me);
-        }
-      }
-      if (tokenHash && me && !restored.sessions.some((session) => isPlainObject(session) && session.tokenHash === tokenHash)) {
-        const mineSession = previous.sessions.find((session) => isPlainObject(session) && session.tokenHash === tokenHash);
-        restored.sessions.push(mineSession || {
-          id: newId("ses"),
-          tokenHash,
-          userId: me.id,
-          createdAt: nowISO(),
-          lastSeenAt: nowISO(),
-          expiresAt: Date.now() + sessionMaxAgeMs(me),
-          device: describeDevice(req)
-        });
-      }
-      const appliedMedia = applyRestoredMedia(mediaEntries);
-      Object.keys(db).forEach((key) => { delete db[key]; });
-      Object.assign(db, restored);
-      /* Keep db.media matched to the disk: restored files stay, extra files stay with no owner. */
-      reconcileMediaRecords({ save: false });
-      logAdmin(admin, "backup-restore", `Restored the store ${appliedMedia ? "from a backup archive" : "database from a backup file"}: ${db.users.length} accounts, ${db.published.length} live listings, ${db.submissions.length} submissions, ${db.issueReports.length} bug reports, ${db.saved.length} saved entries${appliedMedia ? `, and restored ${appliedMedia} media file${appliedMedia === 1 ? "" : "s"}` : ""}. The previous database was kept in data/backups/.`);
-      saveDB();
-      sendJSON(req, res, 200, { ...adminPanelView(), restored: { users: db.users.length, live: db.published.length, submissions: db.submissions.length, reports: db.issueReports.length, media: appliedMedia } });
+
+      const appliedMedia = performStoreRestore(req, admin, upload.raw, upload.mediaEntries);
+      emailAdminsAlert(admin.id, "Store backup restored", `${admin.email} restored a store backup from ${clientIP(req)} at ${nowISO()}. The previous database is in data/backups/.`);
+      sendJSON(req, res, 200, { ...adminPanelView(), restored: restoredCounts(appliedMedia) });
       return;
     } finally {
-      if (workDir) fs.rmSync(workDir, { recursive: true, force: true });
+      if (upload && upload.workDir) fs.rmSync(upload.workDir, { recursive: true, force: true });
     }
   }
 
@@ -6024,7 +10720,7 @@ async function handleApi(req, res, url) {
       submission.pitch = pitch;
       submission.link = link;
       submission.media = media;
-      submission.scan = scanListing({ name, pitch, notes: submission.notes, link, privacy: submission.privacy, email: submission.email });
+      submission.scan = await runScanJob({ name, pitch, notes: submission.notes, link, privacy: submission.privacy, email: submission.email });
     }
     if (mediaChanged) {
       pushActivity({ extensionId: id, extensionName: name, category, worksIn: (pub.worksIn && pub.worksIn[0]) || "Chats", version: "1.0.0", action: "update" }, { persist: false });
@@ -6127,33 +10823,24 @@ async function handleApi(req, res, url) {
       sendJSON(req, res, 200, adminPanelView());
       return;
     }
-    if (target.role === "admin" && role === "user" && db.users.filter((user) => user.role === "admin").length <= 1) {
+    if (role === "user" && isLastAdmin(target)) {
       throw fail(409, "Keep at least one reviewer.");
     }
     checkReviewerPassword(admin, body.confirmPassword, "change reviewer access", "role-confirm");
-    target.role = role;
-    target.roleChangedAt = nowISO();
-    target.roleChangedBy = admin.email;
-    /* The new role takes effect at once: end their sessions and pending sign-in codes. */
-    db.sessions = db.sessions.filter((session) => session.userId !== target.id);
-    db.reviewerLogins = (Array.isArray(db.reviewerLogins) ? db.reviewerLogins : []).filter((row) => row && row.userId !== target.id);
-    if (role === "admin") {
-      notifyUser(target.id, {
-        kind: "account",
-        title: "You are now a reviewer",
-        body: "You can open the admin panel from your account dialog or the phone menu. Sign in again first.",
-        href: "#browse"
-      });
-    } else {
-      notifyUser(target.id, {
-        kind: "account",
-        title: "Reviewer access removed",
-        body: "Your account is now a member account. Your saved list and submissions stay. Sign in again first.",
-        href: "#library"
-      });
+    /* With two or more active reviewers, a second reviewer must approve the role change. */
+    if (activeAdminCount() >= 2) {
+      const approval = nextAdminApproval(admin, {
+        action: "role",
+        targetId: target.id,
+        targetLabel: `${target.name} (${target.email})`,
+        summary: `${role === "admin" ? "Make reviewer" : "Remove reviewer access"}: ${target.name}`,
+        payload: { role }
+      }, "A role change for this account is already waiting for another reviewer.");
+      saveDB();
+      sendJSON(req, res, 202, pendingApprovalBody(approval, adminPanelView(), "Role change sent to another reviewer for approval."));
+      return;
     }
-    logAdmin(admin, "user-role", `${role === "admin" ? "Made" : "Removed"} reviewer access ${role === "admin" ? "for" : "from"} ${target.name} (${target.email})`);
-    saveDB();
+    applyRoleChange(admin, target, role);
     sendJSON(req, res, 200, adminPanelView());
     return;
   }
@@ -6169,29 +10856,22 @@ async function handleApi(req, res, url) {
     const body = await readJSONBody(req);
     const suspended = Boolean(body.suspended);
     if (target.id === admin.id) throw fail(409, "You cannot suspend your own account.");
-    if (suspended && target.role === "admin" && db.users.filter((user) => user.role === "admin").length <= 1) {
+    if (suspended && isLastAdmin(target)) {
       throw fail(409, "Keep at least one reviewer.");
     }
-    if (suspended) {
-      target.suspended = true;
-      target.suspendedAt = nowISO();
-      target.suspendedBy = admin.email;
-      db.sessions = db.sessions.filter((session) => session.userId !== target.id);
-      db.reviewerLogins = (Array.isArray(db.reviewerLogins) ? db.reviewerLogins : []).filter((row) => row && row.userId !== target.id);
-      logAdmin(admin, "user-suspend", `Suspended ${target.name} (${target.email}) and signed them out on every device`);
-    } else {
-      delete target.suspended;
-      delete target.suspendedAt;
-      delete target.suspendedBy;
-      notifyUser(target.id, {
-        kind: "account",
-        title: "Your account was restored",
-        body: "You can sign in again. Your saved list and submissions are still here.",
-        href: "#browse"
-      });
-      logAdmin(admin, "user-restore", `Restored ${target.name} (${target.email})`);
+    /* Suspending another reviewer needs a second reviewer when the team has two or more active reviewers. */
+    if (suspended && target.role === "admin" && activeAdminCount() >= 2) {
+      const approval = nextAdminApproval(admin, {
+        action: "suspend",
+        targetId: target.id,
+        targetLabel: `${target.name} (${target.email})`,
+        summary: `Suspend reviewer: ${target.name}`
+      }, "A suspension for this reviewer is already waiting for another reviewer.");
+      saveDB();
+      sendJSON(req, res, 202, pendingApprovalBody(approval, adminPanelView(), "Reviewer suspension sent to another reviewer for approval."));
+      return;
     }
-    saveDB();
+    applySuspendChange(admin, target, suspended);
     sendJSON(req, res, 200, adminPanelView());
     return;
   }
@@ -6220,23 +10900,7 @@ async function handleApi(req, res, url) {
     let emailed = false;
     if (mailConfigured()) {
       const mail = resetEmail(target, link);
-      try {
-        await sendMail({
-          host: MAIL_HOST,
-          port: MAIL_PORT,
-          secure: MAIL_SECURE,
-          user: MAIL_USER,
-          pass: MAIL_PASS,
-          from: MAIL_FROM,
-          to: target.email,
-          subject: "Reset your TeleForge password",
-          text: mail.text,
-          html: mail.html
-        });
-        emailed = true;
-      } catch (error) {
-        console.warn("Password reset email failed:", error.message);
-      }
+      emailed = queueMail(mailMessageFor(target, "Reset your TeleForge password", mail.text, mail.html), "Password reset email");
     }
     notifyUser(target.id, {
       kind: "security",
@@ -6314,23 +10978,7 @@ async function handleApi(req, res, url) {
     let emailed = false;
     if (mailConfigured()) {
       const mail = reviewerInviteEmail({ name, inviterName: admin.name || admin.email, link });
-      try {
-        await sendMail({
-          host: MAIL_HOST,
-          port: MAIL_PORT,
-          secure: MAIL_SECURE,
-          user: MAIL_USER,
-          pass: MAIL_PASS,
-          from: MAIL_FROM,
-          to: email,
-          subject: mail.subject,
-          text: mail.text,
-          html: mail.html
-        });
-        emailed = true;
-      } catch (error) {
-        console.warn("Reviewer invite email failed:", error.message);
-      }
+      emailed = queueMail({ ...mailMessageFor({ email }, mail.subject, mail.text, mail.html) }, "Reviewer invite email");
     }
     logAdmin(admin, "user-invite", `Invited ${name ? `${name} (${email})` : email} to be a reviewer${emailed ? " and emailed the link" : ""}`);
     saveDB();
@@ -6475,9 +11123,24 @@ async function handleApi(req, res, url) {
     if (!nextStatus) throw fail(400, "Choose approve, changes, or reject.");
     const submission = db.submissions.find((sub) => sub.ref === ref);
     const showcaseRequest = submission ? null : db.showcaseRequests.find((item) => item.ref === ref);
-    if (!submission && !showcaseRequest) throw fail(404, "We could not find that submission.");
+    const listingEdit = submission || showcaseRequest ? null : (Array.isArray(db.listingEdits) ? db.listingEdits : []).find((item) => item.ref === ref);
+    if (!submission && !showcaseRequest && !listingEdit) throw fail(404, "We could not find that submission.");
     if (nextStatus !== "approved" && note.length < 3) {
       throw fail(400, "Add a short note so the builder knows what to change.");
+    }
+
+    /* Taking down a live listing needs a second reviewer when the store has two or more. */
+    if (submission && submission.status === "approved" && nextStatus === "rejected" && activeAdminCount() >= 2) {
+      const approval = nextAdminApproval(admin, {
+        action: "takedown",
+        targetId: submission.ref,
+        targetLabel: submission.name,
+        summary: `Take down live listing: ${submission.name}`,
+        payload: { ref: submission.ref, note }
+      }, "A takedown for this listing is already waiting for another reviewer.");
+      saveDB();
+      sendJSON(req, res, 202, { ...pendingApprovalBody(approval, adminView(), "Takedown sent to another reviewer for approval."), approvals: pendingAdminApprovals() });
+      return;
     }
 
     /* Showcase updates only change the media of a live listing. */
@@ -6534,7 +11197,60 @@ async function handleApi(req, res, url) {
       return;
     }
 
-    applyReviewDecision(submission, { status: nextStatus, note, reviewer: admin.email, auto: false });
+    /* Listing edits change only the text and links of a live listing after approval. */
+    if (listingEdit) {
+      const owner = db.submissions.find((sub) => sub.ref === listingEdit.submissionRef);
+      const live = db.published.find((pub) => pub.id === listingEdit.listingId);
+      if (nextStatus === "approved" && !live) throw fail(409, "This listing is not live right now. Review the listing instead.");
+      listingEdit.status = nextStatus;
+      listingEdit.reviewNote = note;
+      listingEdit.reviewedAt = nowISO();
+      listingEdit.reviewedBy = admin.email;
+      if (nextStatus === "approved" && live) {
+        const proposed = listingEdit.proposed || {};
+        const changedLink = Boolean(proposed.link && proposed.link !== live.link);
+        const fields = ["name", "category", "pitch", "link", "email", "privacy", "worksIn", "notes"];
+        fields.forEach((key) => { if (proposed[key] !== undefined) live[key] = proposed[key]; });
+        if (owner) fields.forEach((key) => { if (proposed[key] !== undefined) owner[key] = proposed[key]; });
+        if (changedLink) delete live.botVerified;
+        pushActivity({
+          extensionId: live.id,
+          extensionName: live.name,
+          category: live.category,
+          worksIn: (live.worksIn && live.worksIn[0]) || "Chats",
+          version: "1.0.0",
+          action: "update"
+        }, { persist: false });
+        notifyUser(listingEdit.userId, {
+          kind: "review",
+          title: "Listing edit approved",
+          body: `${live.name} has your new text and links in the store.`,
+          href: `#/extension/${live.id}`
+        });
+        saverIdsFor(live.id).forEach((userId) => {
+          if (userId === listingEdit.userId) return;
+          notifyUser(userId, {
+            kind: "listing",
+            title: "Listing updated",
+            body: `${live.name} has new details in the store.`,
+            href: `#/extension/${live.id}`
+          });
+        });
+      } else {
+        notifyUser(listingEdit.userId, {
+          kind: "review",
+          title: nextStatus === "changes_requested" ? "Changes asked for your listing edit" : "Listing edit not accepted",
+          body: `Reviewer note: ${note}`,
+          href: "#library"
+        });
+      }
+      logAdmin(admin, nextStatus === "approved" ? "approve" : nextStatus === "changes_requested" ? "changes" : "reject", `${nextStatus === "approved" ? "Approved" : nextStatus === "changes_requested" ? "Asked for changes on" : "Rejected"} the listing edit for ${(owner && owner.name) || listingEdit.listingId}`, { ref: listingEdit.ref });
+      saveDB();
+      sendJSON(req, res, 200, adminView());
+      return;
+    }
+
+    applyReviewDecision(submission, { status: nextStatus, note, reviewer: admin.email, auto: false, req });
     logAdmin(admin, nextStatus === "approved" ? "approve" : nextStatus === "changes_requested" ? "changes" : "reject", `${nextStatus === "approved" ? "Approved and published" : nextStatus === "changes_requested" ? "Asked for changes on" : "Rejected or took down"} ${submission.name}`, { ref });
     saveDB();
     if (nextStatus === "approved" || nextStatus === "rejected") {
@@ -6542,6 +11258,88 @@ async function handleApi(req, res, url) {
     }
     sendJSON(req, res, 200, adminView());
     return;
+  }
+
+  /* ----- Reviewer approvals: list, approve, reject ----- */
+  if (pathname === "/api/admin/approvals" && method === "GET") {
+    requireAdmin(req);
+    sendJSON(req, res, 200, { approvals: pendingAdminApprovals() });
+    return;
+  }
+  const approvalMatch = pathname.match(/^\/api\/admin\/approvals\/([^/]+)\/(approve|reject)$/);
+  if (approvalMatch && method === "POST") {
+    const admin = requireAdmin(req);
+    if (!allow(`approval:${admin.id}`, 120, 60 * 60 * 1000)) throw fail(429, "Slow down. Try again in a little while.");
+    pruneAdminApprovals();
+    const id = decodeParam(approvalMatch[1]);
+    const decision = approvalMatch[2];
+    const row = (Array.isArray(db.adminApprovals) ? db.adminApprovals : []).find((item) => item && item.id === id && item.status === "pending");
+    if (!row) throw fail(404, "This approval request is gone or already handled.");
+    if (decision === "reject") {
+      closeAdminApproval(admin, row, "rejected");
+      removeApprovalFile(row);
+      logAdmin(admin, "approval-reject", `Rejected the request from ${row.requestedByEmail || "a reviewer"}: ${row.summary || row.action}`);
+      saveDB();
+      sendJSON(req, res, 200, { ...adminPanelView(), approvalResult: { action: row.action, rejected: true, message: "Request rejected." } });
+      return;
+    }
+    if (row.requestedBy === admin.id) throw fail(403, "Another reviewer must approve this request.");
+
+    if (row.action === "role") {
+      const target = db.users.find((user) => user.id === row.targetId);
+      if (!target) throw fail(404, "That account no longer exists.");
+      const role = row.payload && row.payload.role === "admin" ? "admin" : "user";
+      if (target.role === role) throw fail(409, "That account already has this role.");
+      if (role === "user" && isLastAdmin(target)) throw fail(409, "Keep at least one reviewer.");
+      applyRoleChange(admin, target, role);
+      sendJSON(req, res, 200, finishAdminApproval(admin, row, "Role change approved."));
+      return;
+    }
+
+    if (row.action === "suspend") {
+      const target = db.users.find((user) => user.id === row.targetId);
+      if (!target) throw fail(404, "That account no longer exists.");
+      if (target.suspended) throw fail(409, "That account is already suspended.");
+      if (target.id === admin.id) throw fail(409, "You cannot suspend your own account.");
+      if (isLastAdmin(target)) throw fail(409, "Keep at least one reviewer.");
+      applySuspendChange(admin, target, true);
+      sendJSON(req, res, 200, finishAdminApproval(admin, row, "Reviewer suspension approved and applied."));
+      return;
+    }
+
+    if (row.action === "takedown") {
+      const ref = row.payload && row.payload.ref ? String(row.payload.ref) : "";
+      const note = row.payload && row.payload.note ? String(row.payload.note) : "";
+      const submission = db.submissions.find((sub) => sub.ref === ref);
+      if (!submission || submission.status !== "approved") throw fail(409, "That listing is not live any more.");
+      await performLiveTakedown(req, admin, submission, note);
+      sendJSON(req, res, 200, finishAdminApproval(admin, row, "Takedown approved and applied."));
+      return;
+    }
+
+    if (row.action === "restore") {
+      let body = {};
+      if (String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+        try { body = await readJSONBody(req); } catch (error) { body = {}; }
+      }
+      checkReviewerPassword(admin, body.confirmPassword, "approve the store restore", "approval-restore");
+      let backup;
+      try {
+        backup = await loadApprovalBackup(row);
+        const problem = restoreBackupProblem(backup.raw);
+        if (problem) throw fail(400, problem);
+        const appliedMedia = performStoreRestore(req, admin, backup.raw, backup.mediaEntries);
+        const restoredRow = (Array.isArray(db.adminApprovals) ? db.adminApprovals : []).find((item) => item && item.id === row.id) || row;
+        removeApprovalFile(row);
+        emailAdminsAlert(admin.id, "Store backup restored", `${admin.email} approved and restored a backup requested by ${row.requestedByEmail || "a reviewer"}. The previous database is in data/backups/.`);
+        sendJSON(req, res, 200, finishAdminApproval(admin, restoredRow, "Backup restore approved and applied.", { restored: restoredCounts(appliedMedia) }));
+        return;
+      } finally {
+        if (backup && backup.workDir) fs.rmSync(backup.workDir, { recursive: true, force: true });
+      }
+    }
+
+    throw fail(400, "Unknown approval action.");
   }
 
   /* Reviewers save a compatibility check for one live listing. */
@@ -6575,6 +11373,12 @@ async function handleApi(req, res, url) {
         ? { kind: "update", title: "Compatibility issue found", body: `${pub.name} was marked not compatible with ${broken.join(", ")}. Check your bot and send a fix.`, href: `#/extension/${id}` }
         : { kind: "update", title: "Compatibility check updated", body: `${pub.name}: ${state.label}.`, href: `#/extension/${id}` });
     }
+    await notifySavers(req, id, {
+      title: `Compatibility update for ${pub.name}`,
+      body: `${pub.name}: ${state.label}.`,
+      emailSubject: `Telegram compatibility update for ${pub.name}`,
+      emailText: `A listing you saved, ${pub.name}, changed in the TeleForge Telegram compatibility check: ${state.label}.`
+    });
     saveDB();
     sendJSON(req, res, 200, adminView());
     return;
@@ -6607,6 +11411,14 @@ async function handleApi(req, res, url) {
       });
     });
     logAdmin(admin, "compat-client", `Recorded a ${client} change; ${affected.length} live listing${affected.length === 1 ? "" : "s"} need a re-check`);
+    for (const pub of affected) {
+      await notifySavers(req, pub.id, {
+        title: `Compatibility re-check for ${pub.name}`,
+        body: `${client} changed. ${pub.name} was checked before this change, so its compatibility state may change.`,
+        emailSubject: `${client} changed: ${pub.name} may need a re-check`,
+        emailText: `A Telegram client changed (${client}). The listing you saved, ${pub.name}, was checked before this change. Its TeleForge compatibility state may change after a new check.`
+      });
+    }
     saveDB();
     sendJSON(req, res, 200, { ...adminView(), compatChange: { client, affected: affected.length, notified } });
     return;
@@ -6711,6 +11523,11 @@ function serveStatic(req, res, url) {
     sendEmpty(res, 400);
     return;
   }
+  const preview = socialPreviewRoute(pathname);
+  if (preview) {
+    serveSocialPreview(req, res, preview);
+    return;
+  }
   const filePath = path.resolve(FILES_DIR, `.${pathname}`);
   if (filePath !== FILES_DIR && !filePath.startsWith(FILES_DIR + path.sep)) {
     sendEmpty(res, 403);
@@ -6800,8 +11617,48 @@ function serveStatic(req, res, url) {
   });
 }
 
+/* ---------- One error handler for every API failure ---------- */
+function newErrorReference() {
+  return `E-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+}
+function handleApiError(req, res, error, context = "api") {
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  const status = Number(error && error.status) || 500;
+  const reference = newErrorReference();
+  const safeMessage = status >= 500 && !(error && error.safe)
+    ? "Something went wrong on the server. Try again."
+    : String((error && error.message) || "Something went wrong. Try again.");
+  const detail = {
+    reference,
+    status,
+    method: req && req.method ? req.method : "",
+    path: req && req.url ? String(req.url).split("?")[0] : "",
+    context,
+    message: String((error && error.message) || error || ""),
+    stack: error && error.stack ? String(error.stack) : ""
+  };
+  if (status >= 500) console.error(`[${reference}] API failure:`, detail, error);
+  else console.warn(`[${reference}] Request rejected:`, detail);
+  if (status >= 500) {
+    try { captureServerError(error instanceof Error ? error : new Error(String(error || "Error")), { status, context, reference }); } catch (captureError) { console.error(`[${reference}] Could not record the failure:`, captureError); }
+  }
+  const payload = {
+    error: safeMessage,
+    reference,
+    ref: reference,
+    ...(error && error.extra && typeof error.extra === "object" ? error.extra : {}),
+    ...(error && error.code ? { code: error.code } : {}),
+    ...(error && error.fields ? { fields: error.fields } : {})
+  };
+  sendJSON(req, res, status, payload, error && error.headers && typeof error.headers === "object" ? error.headers : {});
+}
+
 /* ---------- Server ---------- */
 const server = http.createServer(async (req, res) => {
+  const requestStartNs = process.hrtime.bigint();
   /* Behind an HTTPS proxy the browser sees https, so tell it to stay on https for a year. */
   if (req.socket.encrypted || String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase() === "https") {
     res.setHeader("Strict-Transport-Security", "max-age=31536000");
@@ -6814,21 +11671,49 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  const sampleKind = responseKindFor(req, url);
+  if (sampleKind) res.once("finish", () => recordRequestSample(sampleKind, req, res, url, requestStartNs));
+
+  if (url.pathname === "/health" && (req.method === "GET" || req.method === "HEAD")) {
+    const status = healthStatus();
+    sendJSON(req, res, status.ok ? 200 : 503, status);
+    return;
+  }
+
   if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
-    try {
-      await handleApi(req, res, url);
-    } catch (error) {
-      if (res.headersSent) {
-        res.destroy();
-        return;
+    const method = req.method || "GET";
+    const idempotency = beginIdempotency(req, method, url.pathname);
+    if (idempotency && (idempotency.replay || idempotency.wait)) {
+      const done = idempotency.replay || await idempotency.wait;
+      if (done && done.done) {
+        sendJSON(req, res, done.status || 200, done.payload, { ...(done.headers || {}), "Idempotency-Replayed": "true" });
+      } else {
+        const busyError = fail(409, "This action is already in progress. Wait a moment and try again.");
+        busyError.code = "in_progress";
+        handleApiError(req, res, busyError, "idempotency");
       }
-      const status = Number(error.status) || 500;
-      if (status >= 500) console.error("API error:", error);
-      sendJSON(req, res, status, {
-        error: status >= 500 && !error.safe ? "Something went wrong on the server. Try again." : error.message,
-        ...(error.code ? { code: error.code } : {}),
-        ...(error.fields ? { fields: error.fields } : {})
-      });
+      return;
+    }
+    if (idempotency && idempotency.entry) {
+      res.__recordJson = (status, payload, headers) => idempotency.entry.finish(status, payload, headers);
+    }
+    try {
+      const writeLocked = method !== "GET" && method !== "HEAD" && method !== "OPTIONS"
+        && !url.pathname.startsWith("/api/media/upload")
+        && url.pathname !== "/api/admin/restore/preview"
+        /* The manual monitoring check calls a POST install-link request on itself; that inner request takes the lock. */
+        && url.pathname !== "/api/admin/monitoring/check";
+      if (writeLocked) await runWithDbWriteLock(() => handleApi(req, res, url));
+      else await handleApi(req, res, url);
+    } catch (error) {
+      handleApiError(req, res, error, "api");
+    } finally {
+      if (idempotency && idempotency.entry && !idempotency.entry.done) {
+        idempotency.entry.finish(res.statusCode >= 400 ? res.statusCode : 500, {
+          error: "Something went wrong on the server. Try again.",
+          code: "interrupted"
+        });
+      }
     }
     return;
   }
@@ -6842,11 +11727,15 @@ server.listen(PORT, HOST, () => {
   console.log(`Data file: ${DB_FILE}`);
   console.log(`Telegram bot: @${TELEGRAM_BOT} (${TELEGRAM_HANDOFF} handoff)`);
   startTelegram();
+  startMonitoring();
   if (ADMIN_EMAILS.length) console.log(`Admin emails: ${ADMIN_EMAILS.join(", ")}`);
   else if (admins.length) console.log(`Admins: ${admins.join(", ")}`);
   else console.log("No admin account yet. Set ADMIN_EMAILS to a reviewer email, then sign up with that email.");
   console.log(mailConfigured() ? `Password reset email: on (${MAIL_HOST}:${MAIL_PORT}, from ${MAIL_FROM})` : "Password reset email: off (set MAIL_HOST to turn it on).");
 });
+
+runStartupChecks();
+startScheduledCleanup();
 
 /* Limits for slow or broken clients: headers must arrive in 30 s, a full request (large uploads included) in 5 min. */
 server.headersTimeout = 30000;
@@ -6870,6 +11759,8 @@ function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`${signal} received. Closing the TeleForge server.`);
+  if (cleanupTimer) clearInterval(cleanupTimer);
+  backgroundQueue.close().catch(() => {});
   server.close(() => process.exit(0));
   if (typeof server.closeIdleConnections === "function") server.closeIdleConnections();
   setTimeout(() => process.exit(0), 5000).unref();
@@ -6880,4 +11771,5 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 /* A stray rejected promise is logged and the server keeps serving. */
 process.on("unhandledRejection", (reason) => {
   console.error("Unhandled promise rejection:", reason);
+  captureServerError(reason instanceof Error ? reason : new Error(String(reason)), { status: 500, context: "promise" });
 });

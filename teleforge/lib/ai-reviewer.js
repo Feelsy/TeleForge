@@ -25,6 +25,8 @@
    back as status "error" so the submission simply stays in the queue.
    ========================================================= */
 
+const { runLimited, getSharedCache, cacheKey } = require("./ai-limiter");
+
 const APPROVE_CONFIDENCE_FLOOR = 80;
 const REJECT_CONFIDENCE_FLOOR = 85;
 
@@ -212,6 +214,39 @@ function answerText(config, data) {
     : "";
 }
 
+/* Stable cache key from the model identity, the listing text, the rule summary, and the thresholds. */
+function aiCacheKey(config, submission, ruleReport, settings) {
+  const sub = submission && typeof submission === "object" ? submission : {};
+  const checks = Array.isArray(ruleReport && ruleReport.checks) ? ruleReport.checks : [];
+  const findings = checks
+    .filter((check) => check && check.status !== "pass")
+    .map((check) => ({ id: check.id || "", label: check.label || "", status: check.status || "", detail: check.detail || "" }));
+  return cacheKey({
+    provider: `${config.kind}:${config.provider}:${config.model}`,
+    listing: {
+      name: String(sub.name || "").slice(0, 80),
+      category: String(sub.category || "").slice(0, 40),
+      pitch: String(sub.pitch || "").slice(0, 200),
+      link: String(sub.link || "").slice(0, 400),
+      privacy: String(sub.privacy || "").slice(0, 400),
+      notes: String(sub.notes || "").slice(0, 300)
+    },
+    ruleReport: {
+      decision: String((ruleReport && ruleReport.decision) || ""),
+      score: Number(ruleReport && ruleReport.score) || 0,
+      security: Number(ruleReport && ruleReport.security) || 0,
+      performance: Number(ruleReport && ruleReport.performance) || 0,
+      efficiency: Number(ruleReport && ruleReport.efficiency) || 0,
+      findings
+    },
+    settings: {
+      minConfidence: settings.minConfidence,
+      approveFloor: settings.approveFloor,
+      rejectFloor: settings.rejectFloor
+    }
+  });
+}
+
 /* Asks the model about one hard case. Never throws.
    minConfidence: the AI confidence threshold, the lowest confidence for the engine to act at all.
    approveFloor / rejectFloor: trust floors for trusting an accept or a reject. An accept needs the
@@ -242,6 +277,10 @@ async function checkWithAI(submission, ruleReport, options = {}) {
     approveFloor,
     rejectFloor
   };
+  const key = aiCacheKey(config, submission, ruleReport, { minConfidence, approveFloor, rejectFloor });
+  const cache = getSharedCache(env);
+  const cached = cache.get(key);
+  if (cached) return JSON.parse(JSON.stringify(cached));
   const fail = (detail) => ({
     ...base,
     status: "error",
@@ -257,27 +296,34 @@ async function checkWithAI(submission, ruleReport, options = {}) {
     durationMs: Math.max(0, Date.now() - started)
   });
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), config.timeoutMs);
   let response = null;
   let data = null;
-  try {
-    response = await fetchImpl(request.url, {
-      method: "POST",
-      headers: request.headers,
-      body: JSON.stringify(request.body),
-      signal: controller.signal
-    });
-    if (!response.ok) {
-      /* Keep the message short and never echo the key or the URL. */
-      return fail(`the AI service answered with status ${response.status}`);
+  let networkError = null;
+  await runLimited(async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), config.timeoutMs);
+    try {
+      response = await fetchImpl(request.url, {
+        method: "POST",
+        headers: request.headers,
+        body: JSON.stringify(request.body),
+        signal: controller.signal
+      });
+      if (response.ok) data = await response.json();
+    } catch (error) {
+      networkError = error;
+    } finally {
+      clearTimeout(timer);
     }
-    data = await response.json();
-  } catch (error) {
-    const timedOut = error && (error.name === "AbortError" || error.name === "TimeoutError");
+  }, env);
+  if (networkError) {
+    const timedOut = networkError.name === "AbortError" || networkError.name === "TimeoutError";
     return fail(timedOut ? `the AI service did not answer in ${Math.round(config.timeoutMs / 1000)} seconds` : "the AI service could not be reached");
-  } finally {
-    clearTimeout(timer);
+  }
+  if (!response) return fail("the AI service could not be reached");
+  if (!response.ok) {
+    /* Keep the message short and never echo the key or the URL. */
+    return fail(`the AI service answered with status ${response.status}`);
   }
 
   const text = answerText(config, data);
@@ -299,6 +345,7 @@ async function checkWithAI(submission, ruleReport, options = {}) {
     answer.outcome = "human";
     answer.gateReason = `confidence ${answer.confidence} is below ${needed}`;
   }
+  cache.set(key, answer);
   return answer;
 }
 

@@ -5,7 +5,7 @@
   "description": "TeleForge — storefront for Telegram bots, mini apps, and extensions, with accounts, submissions, and admin review.",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test tests/admin-backup-restore.test.js tests/store-search.test.js tests/restore-preview.test.js tests/reviewer-security.test.js",
+    "test": "node --test tests/admin-backup-restore.test.js tests/store-search.test.js tests/restore-preview.test.js tests/reviewer-security.test.js tests/social-features.test.js tests/social-extras.test.js tests/security-fixes.test.js tests/webauthn.test.js tests/media-sanitize.test.js tests/ai-limiter.test.js tests/backup-crypto.test.js tests/security-features.test.js tests/security-edge.test.js tests/install-hub.test.js tests/install-hub-ui.test.js tests/app-health.test.js tests/app-health-ui.test.js tests/storefront-usability.test.js tests/storefront-paging.test.js tests/backend-hardening.test.js",
     "test:python": "python3 -m unittest discover -s tests -p \"test_*.py\""
   },
   "engines": {

@@ -259,7 +259,13 @@ async function sendMail({
     /* Lines that start with a dot need a second dot in SMTP DATA. */
     const stuffed = message.replace(/(^|\r\n)\./g, "$1..");
     session.write(`${stuffed}\r\n.`);
-    await expectReply(session, "message body", [250]);
+    try {
+      await expectReply(session, "message body", [250]);
+    } catch (error) {
+      /* A reply with a status code means the server rejected it. Any other failure may have arrived after acceptance. */
+      if (!/^SMTP message body failed \(\d{3}\)/.test(error.message)) error.accepted = true;
+      throw error;
+    }
 
     try {
       session.write("QUIT");

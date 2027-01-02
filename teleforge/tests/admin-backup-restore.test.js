@@ -106,10 +106,13 @@ async function stopServer(server) {
   clearTimeout(timer);
 }
 
-function apiClient(base, cookie) {
+function apiClient(base, cookie, csrfToken = "") {
   return async function request(method, pathname, body) {
     const headers = { Cookie: cookie };
-    if (method !== "GET" && method !== "HEAD") headers["X-Requested-With"] = "telestore";
+    if (method !== "GET" && method !== "HEAD") {
+      headers["X-Requested-With"] = "telestore";
+      if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+    }
     let payload;
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -171,6 +174,7 @@ test("admin backup and restore: download a .tar, restore it through the dialog, 
     assert.equal(loginRes.status, 200, `Reviewer sign-in failed: ${loginText}`);
     const loginData = JSON.parse(loginText);
     let sessionToken = /ts_session=([^;]+)/.exec(loginRes.headers.get("set-cookie") || "")?.[1];
+    let csrfToken = loginData.csrfToken || "";
     if (!sessionToken && loginData.secondStep === "email") {
       const pattern = /Reviewer sign-in code for reviewer@backup\.test: (\d{6})/i;
       const deadline = Date.now() + 3000;
@@ -187,11 +191,12 @@ test("admin backup and restore: download a .tar, restore it through the dialog, 
       });
       const codeText = await codeRes.text();
       assert.equal(codeRes.status, 200, `Reviewer code step failed: ${codeText}`);
+      try { csrfToken = JSON.parse(codeText).csrfToken || ""; } catch (error) { csrfToken = ""; }
       sessionToken = /ts_session=([^;]+)/.exec(codeRes.headers.get("set-cookie") || "")?.[1];
     }
     assert.ok(sessionToken, "Sign-in did not return a session cookie.");
     const cookie = `ts_session=${sessionToken}`;
-    const api = apiClient(base, cookie);
+    const api = apiClient(base, cookie, csrfToken);
 
     /* Upload the file that must come back from the .tar archive. */
     const uploaded = await api("POST", "/api/media/upload", { mimeType: "image/png", dataBase64: PNG.toString("base64") });
@@ -199,7 +204,9 @@ test("admin backup and restore: download a .tar, restore it through the dialog, 
     const archivedFile = String(uploaded.data.url || "").split("/").pop();
     assert.match(archivedFile, /^[0-9a-f-]+\.png$/);
     const mediaDir = path.join(dataDir, "media");
-    assert.deepEqual(fs.readFileSync(path.join(mediaDir, archivedFile)), PNG);
+    const uploadedBytes = fs.readFileSync(path.join(mediaDir, archivedFile));
+    assert.ok(uploadedBytes.length > 8, "The sanitized upload was written to disk.");
+    assert.deepEqual([...uploadedBytes.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], "The sanitized upload is still a PNG.");
 
     /* Open the store in a browser with the reviewer session, then download the backup from the admin panel. */
     browser = await chromium.launch();
@@ -217,9 +224,12 @@ test("admin backup and restore: download a .tar, restore it through the dialog, 
     const downloadButton = page.locator("#adminPanelDialog [data-panel-download-backup]").first();
     await downloadButton.waitFor({ state: "visible", timeout: 10000 });
 
+    await downloadButton.click();
+    await page.waitForSelector("#panelBackupDialog[open]", { timeout: 10000 });
+    await page.fill("#panelBackupPassword", ADMIN.password);
     const [download] = await Promise.all([
       page.waitForEvent("download", { timeout: 15000 }),
-      downloadButton.click()
+      page.click("#panelBackupConfirm")
     ]);
     const archiveName = download.suggestedFilename();
     assert.match(archiveName, /^teleforge-backup-\d{8}-\d{4}\.tar$/, "The admin panel did not download a .tar backup.");
@@ -230,7 +240,7 @@ test("admin backup and restore: download a .tar, restore it through the dialog, 
     const archiveNames = archiveEntries.map((entry) => entry.name);
     assert.ok(archiveNames.includes("db.json"), "The archive is missing db.json.");
     assert.ok(archiveNames.includes(`media/${archivedFile}`), "The archive is missing the uploaded media file.");
-    assert.deepEqual(archiveEntries.find((entry) => entry.name === `media/${archivedFile}`).data, PNG);
+    assert.deepEqual(archiveEntries.find((entry) => entry.name === `media/${archivedFile}`).data, uploadedBytes);
     const archivedDb = JSON.parse(archiveEntries.find((entry) => entry.name === "db.json").data.toString("utf8"));
     assert.ok(archivedDb.users.some((user) => user.id === ADMIN.id));
     assert.ok(archivedDb.users.some((user) => user.id === MEMBER.id));
@@ -322,7 +332,7 @@ test("admin backup and restore: download a .tar, restore it through the dialog, 
     assert.match(panelAfter.data.log[0].text, /Restored the store from a backup archive/);
     assert.match(panelAfter.data.log[0].text, /restored 1 media file/);
 
-    assert.deepEqual(fs.readFileSync(path.join(mediaDir, archivedFile)), PNG, "The archived media file was not restored.");
+    assert.deepEqual(fs.readFileSync(path.join(mediaDir, archivedFile)), uploadedBytes, "The archived media file was not restored.");
     assert.equal(fs.existsSync(path.join(mediaDir, extraFile)), true, "A media file that was not in the archive was removed.");
     assert.ok(fs.readdirSync(dataDir).filter((name) => name.startsWith("db.json.corrupt-")).length === 0);
     assert.ok(fs.existsSync(path.join(dataDir, "backups")), "The pre-restore database backup folder is missing.");
